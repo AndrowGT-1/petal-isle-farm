@@ -21,10 +21,20 @@ const G = {
   cam: { x: 20 * TILE, y: 29 * TILE, zoom: 1.18 },
   coins: 260, inv: { wheat: 4, carrot: 3, wood: 12, stone: 6, egg: 2 },
   mode: 'walk', waypoint: null, questTarget: null, nearLabel: '', near: null,
-  merchant: { present: false, kind: 'raw', name: '', x: 52 * TILE, y: 40 * TILE, stayT: 0, nextIn: 75, orders: [] },
+  merchant: { present: false, kind: 'raw', name: '', x: 52 * TILE, y: 40 * TILE, stayT: 0, nextIn: 75, orders: [], visits: 0 },
   questIdx: 0, questProg: 0, stats: { harvest: 0, animal: 0, sold: 0, built: 0, crafted: 0 },
-  buildGhost: null, buildSel: null, panel: null, horse: null, keys: {}, mouse: { x: 0, y: 0 },
+  buildGhost: null, buildSel: null, buildRot: false, demolish: false, demolishTile: null,
+  panel: null, horse: null, keys: {}, mouse: { x: 0, y: 0 },
   seedSel: 'wheat', toastT: 0,
+  // Buyable land plots. The island is fully walkable before buying (no
+  // unlock gates); buying a plot tills it into farmable soil you can plant.
+  plots: [
+    { id: 'riverside', name: 'Riverside Plot', tx: 47, ty: 24, w: 7, h: 5, price: 300, owned: false },
+    { id: 'orchard',   name: 'Orchard Slope',  tx: 45, ty: 19, w: 8, h: 5, price: 340, owned: false },
+    { id: 'south',     name: 'South Field',    tx: 38, ty: 42, w: 9, h: 5, price: 380, owned: false },
+    { id: 'east',      name: 'East Meadow',    tx: 59, ty: 20, w: 8, h: 6, price: 420, owned: false },
+  ],
+  pavedRoads: [],   // "tx,ty" of player-paved stone roads (for save/demolish)
 };
 G.horse = G.world.animals.find(a => a.kind === 'horse');
 // Starter crops so the farm is alive from the first second.
@@ -125,9 +135,9 @@ function refreshHud() {
   $('mode').textContent = G.mode === 'walk' ? '🎮 Walk mode (Tab)' : '🖱️ Preview mode (Tab)';
   const m = G.merchant, alert = $('merchantAlert');
   if (m.present) { alert.classList.remove('hidden');
-    alert.textContent = `🚚 ${m.name} at the station — leaves in ${Math.ceil(m.stayT)}s!`; }
+    alert.textContent = `${m.kind === 'special' ? '✨' : '🚚'} ${m.name} at the station — leaves in ${Math.ceil(m.stayT)}s!`; }
   else if (m.nextIn < 45) { alert.classList.remove('hidden');
-    alert.textContent = `🚚 Merchant truck arriving in ${Math.ceil(m.nextIn)}s…`; }
+    alert.textContent = `🚚 Merchant truck arriving in ${Math.ceil(m.nextIn)}s (about ${nextMerchantClock()})…`; }
   else alert.classList.add('hidden');
 }
 
@@ -200,7 +210,7 @@ function updateAnimals(dt) {
       else a.dir += 2.4;
     }
     // produce eggs / milk / wool / honey over time
-    const produces = { chicken: 'egg', duck: 'egg', cow: 'milk', sheep: 'wool' }[a.kind];
+    const produces = { chicken: 'egg', duck: 'egg', cow: 'milk', sheep: 'wool', goat: 'milk' }[a.kind];
     if (produces && !a.ready) {
       const boosted = G.world.buildings.some(b => b.buildT <= 0 &&
         ((b.type === 'coop' && (a.kind === 'chicken' || a.kind === 'duck')) ||
@@ -234,46 +244,65 @@ function updateBuildings(dt) {
     }
   }
 }
+// In-game clock time the next merchant truck is due (1 game hour = 30s).
+function nextMerchantClock() {
+  return fmtTime((G.hour + G.merchant.nextIn / 30) % 24);
+}
+const SPECIAL_MERCHANTS = ['Princess Plum', 'The Gilded Fox', 'Madame Aurora', 'Baron Bramble'];
 function updateMerchant(dt) {
   const m = G.merchant;
   if (m.present) {
     m.stayT -= dt;
     if (m.stayT <= 0) { m.present = false; m.nextIn = 110 + Math.random() * 70;
-      toast(`🚚 ${m.name} drove off. Next truck in about ${Math.round(m.nextIn)}s.`);
+      toast(`🚚 ${m.name} drove off. Next truck about ${nextMerchantClock()} (in ${Math.round(m.nextIn)}s).`);
       if (G.panel === 'merchant') closePanel(); }
     return;
   }
   m.nextIn -= dt;
   if (m.nextIn <= 0) {
-    m.present = true; m.stayT = 95;
-    m.kind = Math.random() < 0.5 ? 'raw' : 'finished';
-    m.name = MERCHANT_NAMES[m.kind][Math.floor(Math.random() * 4)];
+    m.present = true; m.stayT = 95; m.visits++;
+    // Every fourth truck (or a lucky roll) is a special merchant with rare,
+    // high-price orders for finished goods and delicacies.
+    const special = m.visits % 4 === 0 || Math.random() < 0.12;
+    m.kind = special ? 'special' : Math.random() < 0.5 ? 'raw' : 'finished';
+    m.name = special ? SPECIAL_MERCHANTS[Math.floor(Math.random() * SPECIAL_MERCHANTS.length)]
+                     : MERCHANT_NAMES[m.kind][Math.floor(Math.random() * 4)];
     // each visit wants different goods at different prices
-    const pool = Object.keys(ITEMS).filter(k => m.kind === 'finished'
-      ? ITEMS[k].kind === 'finished' : ITEMS[k].kind !== 'finished');
-    m.orders = pool.sort(() => Math.random() - 0.5).slice(0, 5).map(k => ({
-      item: k, want: 2 + Math.floor(Math.random() * 6),
-      price: Math.round(ITEMS[k].price * (m.kind === 'finished' ? 1.25 : 1.05) * (0.9 + Math.random() * 0.35)),
+    const pool = Object.keys(ITEMS).filter(k => m.kind === 'special'
+      ? ITEMS[k].kind === 'finished' || k === 'honey' || k === 'strawberry'
+      : m.kind === 'finished' ? ITEMS[k].kind === 'finished' : ITEMS[k].kind !== 'finished');
+    m.orders = pool.sort(() => Math.random() - 0.5).slice(0, special ? 4 : 5).map(k => ({
+      item: k, want: special ? 2 + Math.floor(Math.random() * 3) : 2 + Math.floor(Math.random() * 6),
+      price: Math.round(ITEMS[k].price * (special ? 2.2 : m.kind === 'finished' ? 1.25 : 1.05)
+        * (0.9 + Math.random() * 0.35)),
     }));
     sfx.horn();
-    toast(`🚚 ${m.name} (${m.kind === 'finished' ? 'finished-goods' : 'raw-goods'} merchant) is at the station!`, 5);
+    toast(special ? `✨ SPECIAL merchant ${m.name} is at the station — rare orders, double prices!`
+      : `🚚 ${m.name} (${m.kind === 'finished' ? 'finished-goods' : 'raw-goods'} merchant) is at the station!`, 5);
     if (!G.waypoint) G.waypoint = { x: m.x - 60, y: m.y };
   }
 }
+const WORKER_ROLES = {
+  harvest: { icon: '🌾', label: 'Harvest' },
+  water:   { icon: '💧', label: 'Watering' },
+  collect: { icon: '🧺', label: 'Collecting' },
+};
 function updateWorkers(dt) {
   for (const w of G.workers) {
     w.t -= dt;
     if (!w.target || w.t <= 0) {
       w.t = 2.5;
-      // job: harvest ready crops, else water dry ones, else collect animal goods
+      // The worker's assigned role decides their job; no role = do anything.
       const ready = [...G.crops.values()].find(c => c.growth >= 1);
       const dry = [...G.crops.values()].find(c => !c.wet && c.growth < 1);
       const animal = G.world.animals.find(a => a.ready);
-      const job = ready ? { x: ready.tx * TILE + 20, y: ready.ty * TILE + 20, act: () => harvestCrop(ready, true) }
-        : dry ? { x: dry.tx * TILE + 20, y: dry.ty * TILE + 20, act: () => { dry.wet = true; splash(dry); } }
-        : animal ? { x: animal.x, y: animal.y, act: () => collectAnimal(animal, true) }
-        : { x: 20 * TILE + Math.random() * 160, y: 29 * TILE + Math.random() * 120, act: null };
-      w.target = job;
+      const jobs = {
+        harvest: ready && { x: ready.tx * TILE + 20, y: ready.ty * TILE + 20, act: () => harvestCrop(ready, true) },
+        water: dry && { x: dry.tx * TILE + 20, y: dry.ty * TILE + 20, act: () => { dry.wet = true; splash(dry); } },
+        collect: animal && { x: animal.x, y: animal.y, act: () => collectAnimal(animal, true) },
+      };
+      w.target = jobs[w.role] || jobs.harvest || jobs.water || jobs.collect
+        || { x: 20 * TILE + Math.random() * 160, y: 29 * TILE + Math.random() * 120, act: null };
     }
     const d = dist(w, w.target);
     w.moving = d > 26;
@@ -293,7 +322,7 @@ function harvestCrop(c, byWorker) {
   questCheck();
 }
 function collectAnimal(a, byWorker) {
-  const item = { chicken: 'egg', duck: 'egg', cow: 'milk', sheep: 'wool' }[a.kind];
+  const item = { chicken: 'egg', duck: 'egg', cow: 'milk', sheep: 'wool', goat: 'milk' }[a.kind];
   if (!item || !a.ready) return;
   a.ready = false; a.hearts = 1;
   gain(item, a.kind === 'cow' ? 2 : 1, a.x, a.y);
@@ -310,12 +339,11 @@ function findNear() {
     return { label: `E — Trade with ${G.merchant.name}`, act: openMerchant };
   for (const b of G.world.buildings) {
     const st = buildingStyle(b.type);
-    const cx = b.x + st.w * TILE / 2, cy = b.y + st.h * TILE;
+    const cx = b.x + (b.w || st.w) * TILE / 2, cy = b.y + (b.h || st.h) * TILE;
     if (Math.hypot(p.x - cx, p.y - cy) < 92) {
       if (b.buildT > 0) return { label: `🔨 ${st.name} under construction…`, act: () => toast('The construction crew is on it!') };
       if (RECIPES[b.type]) return { label: `E — ${st.icon} ${st.name} workshop`, act: () => openWorkshop(b) };
-      if (b.type === 'station') return { label: 'E — Station noticeboard', act: () => toast(
-        G.merchant.present ? `${G.merchant.name} is here now!` : `Next merchant truck in ${Math.ceil(G.merchant.nextIn)}s.`) };
+      if (b.type === 'station') return { label: 'E — Station timetable', act: openStation };
       if (b.type === 'farmhouse') return { label: 'E — Rest & save', act: () => { saveGame(); sfx.ding(); toast('💾 Saved. Sweet dreams, farmer.'); } };
       if (b.type === 'warehouse') return { label: 'E — Warehouse', act: openBackpack };
       return { label: `${st.icon} ${st.name}`, act: () => toast(st.desc || st.name) };
@@ -339,6 +367,11 @@ function findNear() {
       if (!c.wet) return { label: `E — Water the ${ITEMS[c.kind].name} 💧`, act: () => { c.wet = true; splash(c); sfx.splash(); } };
     }
   }
+  // standing on an unbought land plot: offer to buy and till it
+  const plot = G.plots.find(pl => !pl.owned &&
+    tx >= pl.tx && tx < pl.tx + pl.w && ty >= pl.ty && ty < pl.ty + pl.h);
+  if (plot) return { label: `E — Buy ${plot.name} for ${plot.price} 🪙 (tills ${plot.w * plot.h} farm tiles)`,
+    act: () => buyPlot(plot) };
   const tile = tileAt(G.world, p.x, p.y);
   if (tile === T.SOIL || tile === T.SOIL_WET)
     return { label: `E — Plant ${ITEMS[G.seedSel].name} (seed ${CROPS[G.seedSel].seedCost} 🪙, keys 1-6)`, act: () => plantAt(tx, ty) };
@@ -415,6 +448,55 @@ function mount() {
 }
 function dismount() { G.player.riding = false; G.horse.homeX = G.horse.x; G.horse.homeY = G.horse.y; sfx.pop(); }
 
+// Buy a land plot: tills every grass tile in it into plantable soil and
+// clears small clutter (trees and beehives stay). No area is ever locked —
+// this only converts meadow you could already walk on into farmland.
+function buyPlot(plot) {
+  if (plot.owned) return;
+  if (G.coins < plot.price) { toast(`🗺️ ${plot.name} costs ${plot.price} 🪙 — sell goods at the station first!`); return; }
+  G.coins -= plot.price; plot.owned = true;
+  const clutter = ['flowers', 'tuft', 'lavender', 'sunflower', 'barrel', 'hay', 'lamp', 'stump', 'pumpkins', 'trough'];
+  G.world.objects = G.world.objects.filter(o => !(clutter.includes(o.kind) &&
+    o.tx >= plot.tx && o.tx < plot.tx + plot.w && o.ty >= plot.ty && o.ty < plot.ty + plot.h));
+  for (let y = plot.ty; y < plot.ty + plot.h; y++) for (let x = plot.tx; x < plot.tx + plot.w; x++) {
+    const t = G.world.tiles[y * MW + x];
+    if (t === T.GRASS || t === T.GRASS2 || t === T.FLOWER) G.world.tiles[y * MW + x] = T.SOIL;
+  }
+  invalidateGround();
+  sfx.fanfare(); burst((plot.tx + plot.w / 2) * TILE, (plot.ty + plot.h / 2) * TILE, '🎉');
+  toast(`🗺️ ${plot.name} is yours! ${plot.w * plot.h} fresh soil tiles — plant with E (keys 1–6 pick the seed).`, 5);
+  refreshHotbar(); saveGame();
+}
+
+// Demolish a self-built building: half the coins and materials come back.
+// Prebuilt island buildings (farmhouse, station, village…) cannot be removed.
+function demolishBuilding(b) {
+  const st = BUILDINGS[b.type];
+  if (!b.owned || !st) { toast('🔒 Only buildings you built yourself can be demolished.'); return false; }
+  const refundCoins = Math.floor(st.cost / 2);
+  const refundWood = Math.floor(st.wood / 2), refundStone = Math.floor(st.stone / 2);
+  G.coins += refundCoins;
+  if (refundWood) gain('wood', refundWood);
+  if (refundStone) gain('stone', refundStone);
+  G.world.buildings = G.world.buildings.filter(x => x !== b);
+  burst(b.x + TILE * 1.5, b.y + TILE, '💨'); sfx.thud();
+  toast(`🧨 ${st.name} demolished — refunded ${refundCoins} 🪙${refundWood ? `, ${refundWood} 🪵` : ''}${refundStone ? `, ${refundStone} 🪨` : ''}.`);
+  refreshHotbar(); saveGame();
+  return true;
+}
+function demolishRoad(tx, ty) {
+  const key = tx + ',' + ty;
+  if (!G.pavedRoads.includes(key)) { toast('🔒 Only stone roads you paved can be lifted.'); return false; }
+  G.pavedRoads = G.pavedRoads.filter(k => k !== key);
+  G.world.tiles[ty * MW + tx] = T.GRASS;
+  invalidateGround();
+  G.coins += 1; gain('stone', 1);
+  burst(tx * TILE + 20, ty * TILE + 10, '💨'); sfx.thud();
+  toast('🧨 Road lifted — refunded 1 🪙 and 1 🪨.');
+  refreshHotbar(); saveGame();
+  return true;
+}
+
 // ------------------------------------------------------------------ panels
 function showPanel(html) { const el = $('panel'); el.innerHTML = html; el.classList.remove('hidden'); }
 function closePanel() { $('panel').classList.add('hidden'); G.panel = null; }
@@ -425,11 +507,20 @@ function needsHtml(needs) {
 function openWorkshop(b) {
   G.panel = b;
   const st = buildingStyle(b.type);
+  b.batchQty = b.batchQty || {};   // per-recipe batch size chosen with +/−
   const recipes = RECIPES[b.type].map((r, i) => {
-    const can = Object.entries(r.needs).every(([k, n]) => (G.inv[k] || 0) >= n);
+    const qty = b.batchQty[i] || 1;
+    const scaled = Object.fromEntries(Object.entries(r.needs).map(([k, n]) => [k, n * qty]));
+    const can = Object.entries(scaled).every(([k, n]) => (G.inv[k] || 0) >= n)
+      && b.queue.length + qty <= 2 + b.level;
     return `<div class="card"><span class="ic">${ITEMS[r.out].icon}</span>
-      <b>${ITEMS[r.out].name}</b>sells ~${ITEMS[r.out].price} 🪙 · ${r.time}s<br>${needsHtml(r.needs)}
-      <button class="small" data-craft="${i}" ${can ? '' : 'disabled'}>Craft</button></div>`;
+      <b>${ITEMS[r.out].name}</b>sells ~${ITEMS[r.out].price} 🪙 · ${r.time}s each<br>${needsHtml(scaled)}
+      <div style="display:flex;gap:5px;align-items:center;margin-top:5px">
+        <button class="small alt" data-qty="${i}:-1" ${qty <= 1 ? 'disabled' : ''}>−</button>
+        <b>×${qty}</b>
+        <button class="small alt" data-qty="${i}:1" ${qty >= 5 ? 'disabled' : ''}>+</button>
+      </div>
+      <button class="small" data-craft="${i}" ${can ? '' : 'disabled'}>Craft ×${qty}</button></div>`;
   }).join('');
   const queue = b.queue.map((j, i) => `<div class="queueRow">${ITEMS[j.out].icon} ${ITEMS[j.out].name}
     <div class="bar"><div style="width:${Math.round((1 - j.t / j.total) * 100)}%;background:#5a9ec8"></div></div>
@@ -444,14 +535,25 @@ function openWorkshop(b) {
     <h3>Production queue</h3>${queue}
     <h3>Finished</h3>${done || '<p>Nothing waiting yet.</p>'}
     <h3>Upgrade</h3><button class="small alt" id="upgradeBtn" ${G.coins >= 150 * b.level ? '' : 'disabled'}>
-      ⬆️ Level ${b.level + 1} — faster + bigger queue (${150 * b.level} 🪙)</button>`);
+      ⬆️ Level ${b.level + 1} — faster + bigger queue (${150 * b.level} 🪙)</button>
+    ${b.owned ? `<h3>Demolish</h3><button class="small" id="demolishBtn">
+      🧨 Demolish — refund half the cost (${Math.floor(BUILDINGS[b.type].cost / 2)} 🪙 + materials)</button>` : ''}`);
+  $('panel').querySelectorAll('[data-qty]').forEach(btn => btn.onclick = () => {
+    const [i, d] = btn.dataset.qty.split(':').map(Number);
+    b.batchQty[i] = Math.max(1, Math.min(5, (b.batchQty[i] || 1) + d));
+    openWorkshop(b);
+  });
   $('panel').querySelectorAll('[data-craft]').forEach(btn => btn.onclick = () => {
-    const r = RECIPES[b.type][+btn.dataset.craft];
-    if (b.queue.length >= 2 + b.level) { toast('Queue is full — collect finished goods first!'); return; }
-    for (const [k, n] of Object.entries(r.needs)) if (!spend(k, n)) return;
-    b.queue.push({ out: r.out, t: r.time, total: r.time });
+    const i = +btn.dataset.craft, r = RECIPES[b.type][i];
+    const qty = b.batchQty[i] || 1;
+    if (b.queue.length + qty > 2 + b.level) { toast('Queue is full — collect finished goods first!'); return; }
+    for (const [k, n] of Object.entries(r.needs)) if ((G.inv[k] || 0) < n * qty) return;
+    for (const [k, n] of Object.entries(r.needs)) spend(k, n * qty);
+    for (let q = 0; q < qty; q++) b.queue.push({ out: r.out, t: r.time, total: r.time });
     sfx.pop(); openWorkshop(b);
   });
+  const db = $('demolishBtn');
+  if (db) db.onclick = () => { if (demolishBuilding(b)) closePanel(); };
   $('panel').querySelectorAll('[data-cancel]').forEach(btn => btn.onclick = () => {
     const job = b.queue.splice(+btn.dataset.cancel, 1)[0];
     const r = RECIPES[b.type].find(x => x.out === job.out);
@@ -478,8 +580,9 @@ function openMerchant() {
       <td><button class="small" data-sell="${i}" ${sellN ? '' : 'disabled'}>Sell ${sellN} (+${sellN * o.price} 🪙)</button></td></tr>`;
   }).join('');
   showPanel(`<button class="small closeX" onclick="document.getElementById('panel').classList.add('hidden')">✕ Esc</button>
-    <h2>🚚 ${m.name}</h2>
-    <p>${m.kind === 'finished' ? 'A finished-goods merchant — cakes, cheese and sweaters fetch premium prices.'
+    <h2>${m.kind === 'special' ? '✨' : '🚚'} ${m.name}</h2>
+    <p>${m.kind === 'special' ? 'A <b>special merchant</b> with rare orders — paying about <b>double</b> for finished goods and delicacies. Fill these first!'
+      : m.kind === 'finished' ? 'A finished-goods merchant — cakes, cheese and sweaters fetch premium prices.'
                                : 'A raw-goods merchant — buys crops and animal goods in bulk.'}
        Leaving in <b>${Math.ceil(m.stayT)}s</b>. Your coins: <b>${G.coins} 🪙</b></p>
     <table><tr><th>Goods</th><th>Order</th><th>Stock</th><th>Price</th><th></th></tr>${rows}</table>
@@ -493,6 +596,25 @@ function openMerchant() {
     refreshHotbar(); questCheck(); openMerchant();
   });
 }
+// Station timetable: who is here, when the next truck is due, special visits.
+function openStation() {
+  G.panel = 'station';
+  const m = G.merchant;
+  showPanel(`<button class="small closeX" onclick="document.getElementById('panel').classList.add('hidden')">✕ Esc</button>
+    <h2>🚉 Petal Isle Station</h2>
+    ${m.present
+      ? `<p>${m.kind === 'special' ? '✨' : '🚚'} <b>${m.name}</b> is here now
+         (${m.kind === 'special' ? 'special rare orders' : m.kind + '-goods merchant'}),
+         leaving in <b>${Math.ceil(m.stayT)}s</b>. Walk up and press E to trade.</p>`
+      : `<p>🚚 Next merchant truck due about <b>${nextMerchantClock()}</b>
+         (in ${Math.ceil(m.nextIn)}s). Raw-goods and finished-goods merchants
+         alternate; finished goods earn far more.</p>`}
+    <p>✨ About every fourth truck is a <b>special merchant</b> paying roughly
+    double for cakes, cheese, sweaters, jam and honey — keep some finished
+    goods in stock! Trucks seen so far: <b>${m.visits}</b>.</p>
+    <p>🗺️ Land for sale: ${G.plots.filter(p => !p.owned)
+      .map(p => `${p.name} ${p.price} 🪙`).join(' · ') || 'all plots bought — the whole island is your farm!'}</p>`);
+}
 function openBackpack() {
   G.panel = 'backpack';
   const kinds = { crop: '🌾 Crops', animal: '🐄 Animal', finished: '🍰 Finished', material: '🪵 Materials', forage: '🍄 Forage' };
@@ -500,7 +622,11 @@ function openBackpack() {
     <h2>🎒 Backpack & Warehouse</h2>
     <p>Coins <b>${G.coins} 🪙</b> · storage ${invCount()}/${storageCap()}
     <div class="bar"><div style="width:${Math.min(100, invCount() / storageCap() * 100)}%;background:${invCount() > storageCap() ? '#e84a4a' : '#6abe6a'}"></div></div></p>
-    <h3>👷 Workers (${G.workers.length}) — auto-harvest, water & collect · 12 🪙/day each</h3>
+    <h3>👷 Workers (${G.workers.length}) — assign a job each · 12 🪙/day wages</h3>
+    ${G.workers.map((w, i) => `<div class="queueRow"><span>👷 Worker ${i + 1}</span>
+      ${Object.entries(WORKER_ROLES).map(([role, r]) =>
+        `<button class="small ${w.role === role ? '' : 'alt'}" data-role="${i}:${role}">${r.icon} ${r.label}</button>`).join('')}
+      </div>`).join('') || '<p>No workers yet. Hire one and give them a job: harvesting, watering or collecting.</p>'}
     <button class="small alt" id="hireBtn" ${G.coins >= 120 ? '' : 'disabled'}>Hire a worker (120 🪙)</button>`;
   for (const [kind, label] of Object.entries(kinds)) {
     const items = Object.keys(ITEMS).filter(k => ITEMS[k].kind === kind && (G.inv[k] || 0) > 0);
@@ -510,11 +636,21 @@ function openBackpack() {
        sells ~${ITEMS[k].price} 🪙</div>`).join('') + '</div>';
   }
   showPanel(html);
+  $('panel').querySelectorAll('[data-role]').forEach(btn => btn.onclick = () => {
+    const [i, role] = btn.dataset.role.split(':');
+    const w = G.workers[+i];
+    if (w) { w.role = role; w.target = null; w.t = 0;
+      toast(`👷 Worker ${+i + 1} now on ${WORKER_ROLES[role].label.toLowerCase()} duty ${WORKER_ROLES[role].icon}`); }
+    openBackpack();
+  });
   $('hireBtn').onclick = () => {
     if (G.coins < 120) return;
     G.coins -= 120;
-    G.workers.push({ x: G.player.x + 40, y: G.player.y, icon: '👷', phase: Math.random() * 6, t: 0, target: null, moving: false });
-    sfx.fanfare(); toast('👷 Worker hired! They will harvest, water and collect for you.');
+    const role = ['harvest', 'water', 'collect'][G.workers.length % 3];
+    G.workers.push({ x: G.player.x + 40, y: G.player.y, icon: '👷', role,
+      phase: Math.random() * 6, t: 0, target: null, moving: false });
+    sfx.fanfare();
+    toast(`👷 Worker hired on ${WORKER_ROLES[role].label.toLowerCase()} duty — change jobs any time here (I).`);
     refreshHotbar(); openBackpack();
   };
 }
@@ -527,8 +663,12 @@ function openHelp() {
     <tr><td><b>Tab</b></td><td>Preview mode: click ground to walk there, click things to use them</td></tr>
     <tr><td><b>E</b></td><td>Interact: plant, water, harvest, collect, talk, trade, ride</td></tr>
     <tr><td><b>1–6</b></td><td>Choose seed (wheat, carrot, strawberry, pumpkin, cane, cotton)</td></tr>
-    <tr><td><b>B</b></td><td>Build menu — place workshops, roads & fences anywhere green</td></tr>
-    <tr><td><b>I</b></td><td>Backpack, warehouse & hiring workers</td></tr>
+    <tr><td><b>B</b></td><td>Build menu — place workshops, roads & fences anywhere green ·
+      <b>R</b> rotates the footprint · 🧨 demolish refunds half (your buildings & roads only)</td></tr>
+    <tr><td><b>I</b></td><td>Backpack, warehouse, hiring workers & assigning their jobs
+      (🌾 harvest / 💧 water / 🧺 collect)</td></tr>
+    <tr><td><b>🗺️ Land</b></td><td>Dashed plots are for sale — stand on one and press E to buy &amp; till it into farmland</td></tr>
+    <tr><td><b>🚉 Station</b></td><td>Press E at the station for the timetable; ✨ special merchants pay double</td></tr>
     <tr><td><b>Minimap</b></td><td>Click to set a waypoint; dashed line shows your route</td></tr>
   </table>
   <h3>The island loop</h3>
@@ -544,20 +684,42 @@ function toggleBuild(force) {
   const bar = $('buildbar');
   const show = force !== undefined ? force : bar.classList.contains('hidden');
   bar.classList.toggle('hidden', !show);
-  if (!show) { G.buildSel = null; G.buildGhost = null; return; }
+  if (!show) { G.buildSel = null; G.buildGhost = null; G.demolish = false; G.demolishTile = null; return; }
   bar.innerHTML = Object.entries(BUILDINGS).map(([k, b]) => {
     const afford = G.coins >= b.cost && (G.inv.wood || 0) >= b.wood && (G.inv.stone || 0) >= b.stone;
     return `<div class="buildItem ${G.buildSel === k ? 'sel' : ''} ${afford ? '' : 'cant'}" data-build="${k}"
       title="${b.desc}"><span class="ic">${b.icon}</span>${b.name}<br>${b.cost}🪙 ${b.wood ? b.wood + '🪵' : ''} ${b.stone ? b.stone + '🪨' : ''}</div>`;
-  }).join('');
+  }).join('')
+  + `<div class="buildItem ${G.demolish ? 'sel' : ''}" data-demolish="1"
+      title="Demolish your own buildings and roads for a half refund">
+      <span class="ic">🧨</span>Demolish<br>½ refund</div>`;
   bar.querySelectorAll('[data-build]').forEach(el => el.onclick = () => {
-    G.buildSel = el.dataset.build; toggleBuild(true);
-    toast(`Placing ${BUILDINGS[G.buildSel].name}: move the mouse, green = can build, click to place, Esc to cancel.`);
+    G.buildSel = el.dataset.build; G.demolish = false; G.demolishTile = null; toggleBuild(true);
+    refreshGhost();
+    const b = BUILDINGS[G.buildSel];
+    toast(`Placing ${b.name}: green = can build, click to place${b.w !== b.h ? ', R rotates' : ''}, Esc to cancel.`);
   });
+  bar.querySelector('[data-demolish]').onclick = () => {
+    G.demolish = true; G.buildSel = null; G.buildGhost = null; toggleBuild(true);
+    toast('🧨 Demolish mode: click one of YOUR buildings or stone roads to remove it for a half refund. Esc to cancel.');
+  };
+}
+// Footprint of the current selection, honouring the R-key rotation.
+function ghostSize(type) {
+  const st = BUILDINGS[type];
+  return G.buildRot && st.w !== st.h ? { w: st.h, h: st.w } : { w: st.w, h: st.h };
+}
+// (Re)build the placement ghost at the last known mouse position, so the
+// preview appears the moment a building is picked or rotated.
+function refreshGhost() {
+  if (!G.buildSel || !G.mouse.x) return;
+  const tx = Math.floor(G.mouse.x / TILE), ty = Math.floor(G.mouse.y / TILE);
+  const { w, h } = ghostSize(G.buildSel);
+  G.buildGhost = { type: G.buildSel, tx, ty, w, h, ok: ghostOk(G.buildSel, tx, ty) };
 }
 function ghostOk(type, tx, ty) {
-  const st = BUILDINGS[type];
-  for (let y = ty; y < ty + st.h; y++) for (let x = tx; x < tx + st.w; x++) {
+  const { w, h } = ghostSize(type);
+  for (let y = ty; y < ty + h; y++) for (let x = tx; x < tx + w; x++) {
     if (x < 1 || y < 1 || x >= MW - 1 || y >= MH - 1) return false;
     const t = G.world.tiles[y * MW + x];
     if (t === T.WATER || t === T.SOIL || t === T.SOIL_WET) return false;
@@ -565,7 +727,7 @@ function ghostOk(type, tx, ty) {
   }
   for (const b of G.world.buildings) {
     const bs = buildingStyle(b.type);
-    if (tx < b.tx + bs.w && tx + st.w > b.tx && ty < b.ty + bs.h && ty + st.h > b.ty) return false;
+    if (tx < b.tx + (b.w || bs.w) && tx + w > b.tx && ty < b.ty + (b.h || bs.h) && ty + h > b.ty) return false;
   }
   return true;
 }
@@ -577,11 +739,13 @@ function placeBuilding() {
   G.coins -= st.cost; spend('wood', st.wood); spend('stone', st.stone);
   if (g.type === 'road') {
     G.world.tiles[g.ty * MW + g.tx] = T.STONE_ROAD;
+    G.pavedRoads.push(g.tx + ',' + g.ty);
     invalidateGround();
     burst(g.tx * TILE + 20, g.ty * TILE + 10, '🛣️'); sfx.thud();
   } else {
+    const { w, h } = ghostSize(g.type);
     G.world.buildings.push({ type: g.type, tx: g.tx, ty: g.ty, x: g.tx * TILE, y: g.ty * TILE,
-      queue: [], done: [], level: 1, buildT: 1, smoke: 0 });
+      w, h, owned: true, queue: [], done: [], level: 1, buildT: 1, smoke: 0 });
     sfx.thud(); toast(`🔨 Construction crew started on the ${st.name}! (${st.buildSec}s)`);
     if (g.type === 'fence' || g.type === 'lamp' || g.type === 'flowerbed') { /* decor stays selected */ }
     else { G.buildSel = null; G.buildGhost = null; }
@@ -600,15 +764,34 @@ function screenToWorld(e) {
 }
 canvas.addEventListener('mousemove', e => {
   const w = screenToWorld(e); G.mouse = w;
+  const tx = Math.floor(w.x / TILE), ty = Math.floor(w.y / TILE);
   if (G.buildSel) {
-    const tx = Math.floor(w.x / TILE), ty = Math.floor(w.y / TILE);
-    G.buildGhost = { type: G.buildSel, tx, ty, ok: ghostOk(G.buildSel, tx, ty) };
+    const { w: gw, h: gh } = ghostSize(G.buildSel);
+    G.buildGhost = { type: G.buildSel, tx, ty, w: gw, h: gh, ok: ghostOk(G.buildSel, tx, ty) };
+  }
+  if (G.demolish) {
+    const b = G.world.buildings.find(b => { const st = buildingStyle(b.type);
+      return tx >= b.tx && tx < b.tx + (b.w || st.w) && ty >= b.ty && ty < b.ty + (b.h || st.h); });
+    if (b) { const st = buildingStyle(b.type);
+      G.demolishTile = { tx: b.tx, ty: b.ty, w: b.w || st.w, h: b.h || st.h, building: b,
+        ok: !!b.owned, label: b.owned ? `🧨 Demolish ${st.name} (+${Math.floor(BUILDINGS[b.type].cost / 2)} 🪙)`
+                                       : `🔒 ${st.name} is not yours to demolish` };
+    } else if (G.pavedRoads.includes(tx + ',' + ty)) {
+      G.demolishTile = { tx, ty, w: 1, h: 1, road: true, ok: true, label: '🧨 Lift road (+1 🪙 +1 🪨)' };
+    } else G.demolishTile = { tx, ty, w: 1, h: 1, ok: false, label: 'Nothing of yours here' };
   }
   updateTooltip(e, w);
 });
 canvas.addEventListener('click', e => {
   if (!G.started) return;
   const w = screenToWorld(e);
+  if (G.demolish) {
+    const d = G.demolishTile;
+    if (d && d.building) demolishBuilding(d.building);
+    else if (d && d.road) demolishRoad(d.tx, d.ty);
+    else toast('🧨 Nothing of yours there — your buildings and stone roads only.');
+    return;
+  }
   if (G.buildSel) { placeBuilding(); return; }
   if (G.mode === 'preview') {
     G.waypoint = { x: w.x, y: w.y };
@@ -639,6 +822,13 @@ window.addEventListener('keydown', e => {
     refreshHud(); }
   else if (k === 'e' && !G.panel) { const n = findNear(); if (n) n.act(); }
   else if (k === 'b') toggleBuild();
+  else if (k === 'r' && G.buildSel) {
+    G.buildRot = !G.buildRot;
+    const { w, h } = ghostSize(G.buildSel);
+    refreshGhost();
+    sfx.pop();
+    toast(`🔄 Rotated — footprint now ${w}×${h} tiles.`);
+  }
   else if (k === 'i') G.panel ? closePanel() : openBackpack();
   else if (k === 'h') openHelp();
   else if (k === 'escape') { closePanel(); toggleBuild(false); }
@@ -655,22 +845,37 @@ function updateTooltip(e, w) {
   if (c) {
     const pct = Math.round(Math.min(1, c.growth) * 100);
     const left = Math.max(0, Math.ceil((1 - c.growth) * CROPS[c.kind].growSec));
-    html = `<b>${ITEMS[c.kind].icon} ${ITEMS[c.kind].name}</b> — maturity ${pct}%
-      <div class="bar"><div style="width:${pct}%;background:${pct >= 100 ? '#f2b84b' : '#6abe6a'}"></div></div>
-      ${pct >= 100 ? '✨ Ready! Press E nearby to harvest.' : `⏳ ~${left}s left · ${c.wet ? '💧 watered' : '🏜️ dry — water it (E) or wait for rain'}`}
-      <br>Yield ×${CROPS[c.kind].yield} · sells ${ITEMS[c.kind].price} 🪙 each`;
+    const stage = pct >= 100 ? '✨ Mature' : pct >= 70 ? '🌿 Ripening' : pct >= 35 ? '🌱 Growing' : '🌰 Sprouting';
+    html = `<b>${ITEMS[c.kind].icon} ${ITEMS[c.kind].name}</b> — ${stage} · maturity ${pct}%
+      <div class="bar"><div style="width:${pct}%;background:${pct >= 100 ? '#f2b84b' : c.wet ? '#6abe6a' : '#e8a13c'}"></div></div>
+      ${pct >= 100 ? '✨ Ready! Press <b>E</b> nearby to harvest.'
+        : `⏳ ~${left}s to mature${c.wet ? '' : ' (paused while dry)'}<br>
+           ${c.wet ? '💧 Soil moist — growing well' : '🏜️ Soil dry — press <b>E</b> to water, or wait for rain'}`}
+      <br>Expected yield ×${CROPS[c.kind].yield}–${CROPS[c.kind].yield + 1} · sells ${ITEMS[c.kind].price} 🪙 each
+      <br>Seed ${CROPS[c.kind].seedCost} 🪙 · full growth ${CROPS[c.kind].growSec}s`;
   } else {
     const a = G.world.animals.find(a => Math.hypot(a.x - w.x, a.y - w.y) < 34);
-    if (a) html = `<b>${a.kind === 'horse' && !a.tamed ? '🐴 Wild pony' : '🐾 ' + a.kind}</b><br>
-      ${a.ready ? '✨ Something to collect — press E nearby!' :
-        a.kind === 'horse' ? (a.tamed ? 'Your pony. E to ride.' : 'Feed 3 carrots 🥕 to tame her.') :
-        'Content and grazing…'}`;
+    if (a) {
+      const product = { chicken: 'egg', duck: 'egg', cow: 'milk', sheep: 'wool', goat: 'milk' }[a.kind];
+      html = `<b>${a.kind === 'horse' && !a.tamed ? '🐴 Wild pony' : '🐾 ' + a.kind}</b><br>
+      ${a.ready ? `✨ ${ITEMS[product].icon} ${ITEMS[product].name} ready — press <b>E</b> nearby to collect!`
+        : a.kind === 'horse' ? (a.tamed ? 'Your pony. Press <b>E</b> to ride.' : 'Feed 3 carrots 🥕 (E) to tame her.')
+        : product ? `${ITEMS[product].icon} Making ${ITEMS[product].name.toLowerCase()}… ~${Math.max(0, Math.ceil(a.produceT))}s`
+        : 'Content and grazing…'}`;
+    }
     const b = G.world.buildings.find(b => { const st = buildingStyle(b.type);
-      return w.x > b.x && w.x < b.x + st.w * TILE && w.y > b.y && w.y < b.y + st.h * TILE; });
+      return w.x > b.x && w.x < b.x + (b.w || st.w) * TILE && w.y > b.y && w.y < b.y + (b.h || st.h) * TILE; });
     if (b) { const st = buildingStyle(b.type);
-      html = `<b>${st.icon} ${st.name}</b>${b.buildT > 0 ? ` — under construction ${Math.round((1 - b.buildT) * 100)}%` : ''}
-        <br>${st.desc || ''}${b.queue.length ? `<br>⚙️ Crafting ${ITEMS[b.queue[0].out].name}…` : ''}
-        ${b.done.length ? '<br>🎁 Finished goods waiting!' : ''}`; }
+      html = `<b>${st.icon} ${st.name}</b>${b.level > 1 ? ` · level ${b.level}` : ''}${b.buildT > 0 ? ` — under construction ${Math.round((1 - b.buildT) * 100)}%` : ''}
+        <br>${st.desc || ''}${b.queue.length ? `<br>⚙️ Crafting ${ITEMS[b.queue[0].out].name} (${b.queue.length} queued)` : ''}
+        ${b.done.length ? '<br>🎁 Finished goods waiting — click / E to collect!' : ''}
+        ${b.type === 'station' ? (G.merchant.present
+          ? `<br>${G.merchant.kind === 'special' ? '✨' : '🚚'} ${G.merchant.name} here, leaves in ${Math.ceil(G.merchant.stayT)}s`
+          : `<br>🚚 Next merchant truck about ${nextMerchantClock()} (in ${Math.ceil(G.merchant.nextIn)}s)`) : ''}
+        ${b.owned ? '<br>🧨 Yours — demolish via B menu for a half refund' : ''}`; }
+    const plot = G.plots.find(pl => !pl.owned && tx >= pl.tx && tx < pl.tx + pl.w && ty >= pl.ty && ty < pl.ty + pl.h);
+    if (plot && !html) html = `<b>🗺️ ${plot.name}</b> — for sale, ${plot.price} 🪙<br>
+      Stand on the plot and press <b>E</b> to buy &amp; till ${plot.w * plot.h} farm tiles.`;
   }
   if (!html) { tip.classList.add('hidden'); return; }
   const r = canvas.getBoundingClientRect();
@@ -685,6 +890,12 @@ function saveGame() {
   try { localStorage.setItem('petal-isle-save', JSON.stringify({
     coins: G.coins, inv: G.inv, day: G.day, questIdx: G.questIdx, stats: G.stats,
     px: G.player.x, py: G.player.y,
+    // player-made changes to the island (older saves simply lack these)
+    buildings: G.world.buildings.filter(b => b.owned)
+      .map(b => ({ type: b.type, tx: b.tx, ty: b.ty, w: b.w, h: b.h, level: b.level })),
+    roads: G.pavedRoads,
+    plots: G.plots.filter(p => p.owned).map(p => p.id),
+    workers: G.workers.map(w => w.role || 'harvest'),
   })); } catch (e) { /* private mode */ }
 }
 function loadGame() {
@@ -694,6 +905,31 @@ function loadGame() {
     G.coins = s.coins ?? G.coins; G.inv = s.inv || G.inv; G.day = s.day || 1;
     G.questIdx = s.questIdx || 0; G.stats = { ...G.stats, ...(s.stats || {}) };
     if (s.px) { G.player.x = s.px; G.player.y = s.py; G.cam.x = s.px; G.cam.y = s.py; }
+    for (const sb of s.buildings || []) {
+      if (!BUILDINGS[sb.type]) continue;
+      G.world.buildings.push({ type: sb.type, tx: sb.tx, ty: sb.ty,
+        x: sb.tx * TILE, y: sb.ty * TILE, w: sb.w, h: sb.h, owned: true,
+        queue: [], done: [], level: sb.level || 1, buildT: 0, smoke: 0 });
+    }
+    G.pavedRoads = s.roads || [];
+    for (const key of G.pavedRoads) {
+      const [tx, ty] = key.split(',').map(Number);
+      if (tx >= 0 && ty >= 0 && tx < MW && ty < MH) G.world.tiles[ty * MW + tx] = T.STONE_ROAD;
+    }
+    for (const id of s.plots || []) {
+      const plot = G.plots.find(p => p.id === id);
+      if (!plot || plot.owned) continue;
+      plot.owned = true;
+      for (let y = plot.ty; y < plot.ty + plot.h; y++) for (let x = plot.tx; x < plot.tx + plot.w; x++) {
+        const t = G.world.tiles[y * MW + x];
+        if (t === T.GRASS || t === T.GRASS2 || t === T.FLOWER) G.world.tiles[y * MW + x] = T.SOIL;
+      }
+    }
+    if (G.pavedRoads.length || (s.plots || []).length) invalidateGround();
+    (s.workers || []).forEach((role, i) => G.workers.push({
+      x: G.player.x + 40 + i * 26, y: G.player.y + 20, icon: '👷',
+      role: WORKER_ROLES[role] ? role : 'harvest',
+      phase: Math.random() * 6, t: 0, target: null, moving: false }));
   } catch (e) { /* fresh start */ }
 }
 
@@ -752,13 +988,13 @@ if (scene) {
   G.coins = 1280; G.inv = { wheat: 14, carrot: 9, strawberry: 8, milk: 7, egg: 11, wool: 6,
     wood: 24, stone: 16, salt: 4, flour: 5, sugar: 4, cheese: 3, cake: 2, sweater: 2, honey: 3, fish: 4 };
   for (const c of G.crops.values()) { c.growth = Math.min(1, c.growth + 0.55); c.wet = true; }
-  G.workers.push({ x: 13 * TILE, y: 29 * TILE, icon: '👷', phase: 1, t: 0, target: null, moving: false });
+  G.workers.push({ x: 13 * TILE, y: 29 * TILE, icon: '👷', role: 'harvest', phase: 1, t: 0, target: null, moving: false });
   const mill = G.world.buildings.find(b => b.type === 'mill');
   if (mill) { mill.queue.push({ out: 'flour', t: 6, total: 14 }); mill.done.push('sugar'); }
   const stage = {
     farm:    { x: 16 * TILE, y: 28 * TILE, zoom: 1.22 },
-    village: { x: 35 * TILE, y: 32 * TILE, zoom: 1.08 },
-    station: { x: 50 * TILE, y: 38 * TILE, zoom: 1.12 },
+    village: { x: 33.6 * TILE, y: 34.2 * TILE, zoom: 1.08 },
+    station: { x: 48.6 * TILE, y: 41 * TILE, zoom: 1.12 },
     island:  { x: 36 * TILE, y: 27 * TILE, zoom: 0.46 },
   }[scene] || { x: 20 * TILE, y: 29 * TILE, zoom: 1.18 };
   G.player.x = stage.x; G.player.y = stage.y;

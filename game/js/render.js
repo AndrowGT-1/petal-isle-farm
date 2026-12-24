@@ -1,12 +1,13 @@
 // Petal Isle Farm — all canvas drawing: terrain, buildings, animals, people,
-// weather, day/night light and the minimap. Kawaii pastel, soft shadows,
-// everything drawn from code (no image files, works offline).
+// weather, day/night light and the minimap. Kawaii pastel, soft shadows.
 //
 // Visual direction (from the chosen concept art): a 45-degree oblique view,
 // not a flat top-down grid. The world is squashed vertically (SQUASH) so the
-// ground reads as a tilted plane, buildings are drawn as little 3D boxes
-// (tiled roof + front wall + side wall + cast shadow), trees and people have
-// volume, and the ground is organic overlapping colour — no checkerboard.
+// ground reads as a tilted plane. Buildings, trees, animals and people are
+// hand-painted 2.5D sprites (assets/*.png, generated for this game and
+// chroma-keyed locally); every sprite has a code-drawn fallback so the game
+// never shows a blank if an image is still loading. Ground, water, crops,
+// waterfall, hot spring and pier stay code-drawn with layered texture.
 
 import { TILE, MW, MH, T } from './world.js';
 import { BUILDINGS, CROPS, ITEMS } from './data.js';
@@ -15,9 +16,56 @@ import { BUILDINGS, CROPS, ITEMS } from './data.js';
 // the same factor so mouse picking stays aligned with what is drawn.
 export const SQUASH = 0.84;
 
+// ------------------------------------------------------------ sprite art
+// Local PNG sprites (relative paths, so file:// works offline). Loading is
+// fire-and-forget: drawSprite returns false until the image is ready and the
+// caller falls back to the code-drawn version for that frame.
+const SPRITE_NAMES = ['barn', 'farmhouse', 'windmill', 'lighthouse', 'clocktower',
+  'bakery', 'dairy', 'textile', 'mill', 'warehouse', 'station', 'stall',
+  'tree', 'pine', 'sakura', 'apple', 'beehive', 'fence', 'lamp', 'barrel', 'hay',
+  'sunflower', 'lavender', 'mushroom', 'rock', 'stump', 'scarecrow', 'umbrella',
+  'horse', 'cow', 'sheep', 'pig', 'chicken', 'duck', 'cat', 'dog', 'rabbit',
+  'fox', 'deer', 'goat',
+  'player', 'boy', 'mayor', 'baker', 'fisher', 'kid', 'worker', 'merchant'];
+const SPRITES = {};
+for (const name of SPRITE_NAMES) {
+  const img = new Image();
+  img.src = 'assets/' + name + '.png';
+  SPRITES[name] = img;
+}
+function spriteReady(name) {
+  const img = SPRITES[name];
+  return !!(img && img.complete && img.naturalWidth > 0);
+}
+// Draw a sprite anchored at bottom-centre (cx, baseY = feet on the ground).
+// The sprite art is already oblique, so we counter the ground SQUASH instead
+// of stretching it: on screen the art keeps its true proportions.
+// opts: { flip, alpha, rot }.
+function drawSpriteW(ctx, name, cx, baseY, w, opts = {}) {
+  if (!spriteReady(name)) return false;
+  const img = SPRITES[name];
+  const h = w * img.naturalHeight / img.naturalWidth;
+  ctx.save();
+  ctx.translate(cx, baseY);
+  ctx.scale(1, 1 / SQUASH);
+  if (opts.rot) ctx.rotate(opts.rot);
+  if (opts.flip) ctx.scale(-1, 1);
+  if (opts.alpha !== undefined) ctx.globalAlpha = opts.alpha;
+  ctx.drawImage(img, -w / 2, -h, w, h);
+  ctx.restore();
+  return true;
+}
+function drawSpriteH(ctx, name, cx, baseY, h, opts = {}) {
+  if (!spriteReady(name)) return false;
+  const img = SPRITES[name];
+  return drawSpriteW(ctx, name, cx, baseY, h * img.naturalWidth / img.naturalHeight, opts);
+}
+// Sprite height in world units (for labels/bubbles above a sprite).
+function spriteTopY(name, baseY, h) { return baseY - h / SQUASH; }
+
 const GRASS_TONES = ['#8fd07c', '#9ed98a', '#86c96f', '#a8e294', '#7fc465', '#95d982'];
 const SAND_TONES = ['#f6e3b4', '#f2dfae', '#f9eac2'];
-const WATER_TONES = ['#5fb8e0', '#6fc3e7', '#54aed8', '#7ccbe9'];
+const WATER_TONES = ['#63bce2', '#6abfe4', '#5eb6de', '#71c4e6'];
 
 function rr(ctx, x, y, w, h, r) {
   ctx.beginPath();
@@ -86,6 +134,13 @@ function drawTile(ctx, G, x, y, lod) {
     ctx.fillStyle = 'rgba(190,235,250,.20)';
     blob(ctx, cx + (hash(y, x) - 0.5) * 20, cy + (s - 0.5) * 18, 18, 9, 0.18, s + 3); ctx.fill();
     if (lod) {
+      // caustic light flecks baked into the cache; arcs animate on top
+      for (let i = 0; i < 9; i++) {
+        ctx.fillStyle = i % 2 ? 'rgba(220,248,255,.4)' : 'rgba(40,130,185,.28)';
+        ctx.beginPath();
+        ctx.ellipse(px + 3 + hash(x * 11 + i, y) * 35, py + 4 + hash(x, y * 11 + i) * 33,
+          3.4, 1.5, hash(i, y) * 3, 0, 6.29); ctx.fill();
+      }
       ctx.strokeStyle = 'rgba(255,255,255,.65)'; ctx.lineWidth = 2.2; ctx.lineCap = 'round';
       for (let i = 0; i < 2; i++) {
         const off = Math.sin(t * 1.7 + s * 9 + i * 3) * 5;
@@ -98,7 +153,7 @@ function drawTile(ctx, G, x, y, lod) {
       }
     }
     // foam scallops where water meets land
-    ctx.fillStyle = 'rgba(255,255,255,.9)';
+    ctx.fillStyle = 'rgba(255,255,255,.55)';
     const foam = (fx, fy) => { ctx.beginPath();
       ctx.ellipse(fx + Math.sin(t * 2.4 + fx * 0.08) * 2, fy, 9, 4, 0, 0, 6.29); ctx.fill(); };
     if (tileAtXY(G, x, y - 1) !== T.WATER) { foam(px + 10, py + 3); foam(px + 30, py + 4); }
@@ -118,6 +173,20 @@ function drawTile(ctx, G, x, y, lod) {
     if (lod) {
       ctx.fillStyle = 'rgba(255,255,220,.16)';
       blob(ctx, px + 8 + s * 24, py + 8 + hash(x + 9, y) * 24, 13, 8, 0.3, s + 2); ctx.fill();
+      // fine meadow grain: hundreds of tiny blade/clover speckles per tile
+      // (this runs once into the ground cache, so density is nearly free)
+      for (let i = 0; i < 26; i++) {
+        const gx = px + 2 + hash(x * 31 + i, y * 17) * 37;
+        const gy = py + 2 + hash(x * 13, y * 29 + i) * 37;
+        ctx.fillStyle = i % 5 === 0 ? 'rgba(255,255,225,.5)'
+          : i % 2 ? 'rgba(52,128,58,.35)' : 'rgba(170,230,140,.45)';
+        ctx.beginPath(); ctx.ellipse(gx, gy, 1.9, 1.1, hash(i, x + y) * 3, 0, 6.29); ctx.fill();
+      }
+      if (s > 0.8) { // clover patch
+        ctx.fillStyle = 'rgba(64,160,90,.55)';
+        for (let i = 0; i < 5; i++) { ctx.beginPath();
+          ctx.arc(px + 10 + hash(x + i, y) * 20, py + 12 + hash(x, y + i) * 18, 3.2, 0, 6.29); ctx.fill(); }
+      }
       grassTuft(ctx, px + 8 + s * 24, py + 16 + hash(x, y + 9) * 20, 0.85, t);
       if (s > 0.45) grassTuft(ctx, px + 6 + hash(x + 3, y) * 28, py + 14 + hash(x, y + 3) * 22, 0.65, t, 'rgba(90,170,84,.7)');
       const nFlowers = tile === T.FLOWER ? 5 : (s > 0.72 ? 3 : 0);
@@ -141,9 +210,16 @@ function drawTile(ctx, G, x, y, lod) {
     ctx.fillStyle = 'rgba(230,205,155,.55)';
     blob(ctx, cx + (s - 0.5) * 18, cy, 25, 15, 0.2, s); ctx.fill();
     if (lod) {
+      // wind-ripple arcs + grain so the beach is not a flat cream band
+      ctx.strokeStyle = 'rgba(214,182,120,.55)'; ctx.lineWidth = 2; ctx.lineCap = 'round';
+      for (let i = 0; i < 3; i++) { ctx.beginPath();
+        ctx.arc(px + 8 + hash(x + i * 7, y) * 24, py + 10 + i * 11, 8.5, 3.6, 5.7); ctx.stroke(); }
       ctx.fillStyle = 'rgba(190,160,105,.6)';
-      for (let i = 0; i < 5; i++) { ctx.beginPath();
-        ctx.arc(px + 5 + hash(x + i * 3, y) * 31, py + 6 + hash(x, y + i * 3) * 28, 1.7, 0, 6.29); ctx.fill(); }
+      for (let i = 0; i < 14; i++) { ctx.beginPath();
+        ctx.arc(px + 3 + hash(x + i * 3, y) * 35, py + 4 + hash(x, y + i * 3) * 33, 1.5, 0, 6.29); ctx.fill(); }
+      ctx.fillStyle = 'rgba(255,252,240,.7)';
+      for (let i = 0; i < 7; i++) { ctx.beginPath();
+        ctx.arc(px + 4 + hash(x + i * 5, y + 2) * 33, py + 5 + hash(x + 2, y + i * 5) * 31, 1.2, 0, 6.29); ctx.fill(); }
       if (s > 0.9) { ctx.font = '15px serif'; ctx.textAlign = 'center';
         ctx.fillText(s > 0.95 ? '⭐' : '🐚', cx, cy + 5); }
       if (tileAtXY(G, x, y - 1) !== T.WATER && tileAtXY(G, x, y - 1) !== T.SAND)
@@ -175,9 +251,20 @@ function drawTile(ctx, G, x, y, lod) {
       ctx.beginPath(); ctx.moveTo(px + 2, fy - 3.4);
       ctx.quadraticCurveTo(cx, fy - 3.4 + (hash(x + i, y) - 0.5) * 4, px + TILE - 2, fy - 3.4); ctx.stroke();
     }
-    if (lod) { ctx.fillStyle = 'rgba(235,220,195,.65)';
-      for (let i = 0; i < 4; i++) { ctx.beginPath();
-        ctx.arc(px + 6 + hash(x + i, y) * 29, py + 6 + hash(x, y + i) * 28, 1.7, 0, 6.29); ctx.fill(); } }
+    if (lod) {
+      // soil crumbs, pebbles and straw flecks in the furrows
+      for (let i = 0; i < 16; i++) {
+        ctx.fillStyle = i % 3 === 0 ? 'rgba(235,220,195,.7)'
+          : i % 3 === 1 ? 'rgba(80,52,30,.5)' : 'rgba(200,160,110,.55)';
+        ctx.beginPath();
+        ctx.ellipse(px + 3 + hash(x + i * 3, y) * 35, py + 4 + hash(x, y + i * 3) * 33,
+          2.1, 1.4, hash(i, x) * 3, 0, 6.29); ctx.fill();
+      }
+      ctx.strokeStyle = 'rgba(232,200,120,.65)'; ctx.lineWidth = 1.6; ctx.lineCap = 'round';
+      for (let i = 0; i < 4; i++) { const sx = px + 6 + hash(x + i * 9, y) * 28;
+        const sy = py + 8 + hash(x, y + i * 9) * 26;
+        ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(sx + 6, sy + 2.4); ctx.stroke(); }
+    }
     // wooden bed edging only on the field boundary
     ctx.fillStyle = '#a87f4e';
     const isSoil = tt => tt === T.SOIL || tt === T.SOIL_WET;
@@ -200,6 +287,22 @@ function drawTile(ctx, G, x, y, lod) {
       ctx.beginPath(); ctx.ellipse(sx, sy, sr, sr * 0.72, hash(i, x) * 0.8, 0, 6.29); ctx.fill();
       ctx.fillStyle = 'rgba(255,252,240,.5)';
       ctx.beginPath(); ctx.ellipse(sx - sr * 0.3, sy - sr * 0.32, sr * 0.45, sr * 0.26, 0, 0, 6.29); ctx.fill();
+    }
+    // dirt grain between the cobbles + worn wheel ruts on dirt roads
+    for (let i = 0; i < 12; i++) {
+      ctx.fillStyle = i % 2 ? 'rgba(170,140,95,.5)' : 'rgba(255,246,224,.55)';
+      ctx.beginPath();
+      ctx.arc(px + 3 + hash(x * 7 + i, y) * 35, py + 4 + hash(x, y * 7 + i) * 33, 1.6, 0, 6.29); ctx.fill();
+    }
+    if (tile === T.ROAD) {
+      ctx.strokeStyle = 'rgba(178,148,102,.45)'; ctx.lineWidth = 4.5; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(px - 1, py + 13); ctx.lineTo(px + TILE + 1, py + 13); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(px - 1, py + 28); ctx.lineTo(px + TILE + 1, py + 28); ctx.stroke();
+    }
+    if (tile === T.PLAZA) { // faint paver seams
+      ctx.strokeStyle = 'rgba(190,165,120,.4)'; ctx.lineWidth = 1.6;
+      ctx.beginPath(); ctx.moveTo(px, py + 20); ctx.lineTo(px + TILE, py + 20);
+      ctx.moveTo(px + 20, py); ctx.lineTo(px + 20, py + TILE); ctx.stroke();
     }
     if (lod && s > 0.6) grassTuft(ctx, px + 5 + s * 30, py + TILE - 4, 0.55, t);
     return;
@@ -292,21 +395,26 @@ export function drawWorld(ctx, G, W, H) {
   const vx0 = cam.x - W / 2 / cam.zoom - 220, vx1 = cam.x + W / 2 / cam.zoom + 220;
   const vy0 = cam.y - H / 2 / (cam.zoom * SQUASH) - 160, vy1 = cam.y + H / 2 / (cam.zoom * SQUASH) + 160;
   const inView = (x, y) => x > vx0 && x < vx1 && y > vy0 && y < vy1;
+  drawPlots(ctx, G);
   const sprites = [];
   for (const o of G.world.objects) if (inView(o.x, o.y)) sprites.push({ y: o.y, draw: () => drawObject(ctx, G, o) });
   for (const b of G.world.buildings) if (inView(b.x + 80, b.y + 60))
-    sprites.push({ y: b.y + (BUILDINGS[b.type]?.h || 3) * TILE, draw: () => drawBuilding(ctx, G, b) });
+    sprites.push({ y: b.y + (b.h || BUILDINGS[b.type]?.h || 3) * TILE, draw: () => drawBuilding(ctx, G, b) });
   for (const a of G.world.animals) if (!(G.player.riding && a === G.horse) && inView(a.x, a.y))
     sprites.push({ y: a.y, draw: () => drawAnimal(ctx, G, a) });
+  const NPC_SPRITE = { momo: 'mayor', baker: 'baker', fisher: 'fisher', kid: 'kid' };
   for (const n of G.world.npcs) if (inView(n.x, n.y))
-    sprites.push({ y: n.y, draw: () => drawPerson(ctx, n.x, n.y, n.color, n.icon, G.time, false, n.name) });
+    sprites.push({ y: n.y, draw: () => drawPerson(ctx, n.x, n.y, n.color, n.icon, G.time, false, n.name, NPC_SPRITE[n.id]) });
+  const ROLE_ICON = { harvest: '🌾', water: '💧', collect: '🧺' };
   for (const w of G.workers) if (inView(w.x, w.y))
-    sprites.push({ y: w.y, draw: () => drawPerson(ctx, w.x, w.y, '#5da873', w.icon, G.time + w.phase, w.moving) });
+    sprites.push({ y: w.y, draw: () => drawPerson(ctx, w.x, w.y, '#5da873',
+      ROLE_ICON[w.role] || w.icon, G.time + w.phase, w.moving, null, 'worker') });
   if (G.merchant.present) sprites.push({ y: G.merchant.y, draw: () => drawMerchant(ctx, G) });
   sprites.push({ y: G.player.y, draw: () => drawPlayer(ctx, G) });
   sprites.sort((a, b) => a.y - b.y).forEach(s => s.draw());
 
   if (G.buildGhost) drawGhost(ctx, G);
+  if (G.demolishTile) drawDemolishMark(ctx, G);
   drawEffects(ctx, G);
   ctx.restore();
 
@@ -421,13 +529,52 @@ function drawDoor(ctx, cx, base, w, h, color) {
   ctx.fillStyle = '#cfc4ae'; ctx.beginPath(); ctx.ellipse(cx, base + 4, w * 0.72, 6, 0, 0, 6.29); ctx.fill();
 }
 
-// Buildings as little 3D boxes: front wall, side wall (offset up-right for
-// depth), gabled front, tiled roof plane running back, cast shadow.
+// Which painted sprite each building type wears. Coop / jam shop / cottage
+// reuse the closest building art (small barn, bakery, farmhouse).
+const BUILDING_SPRITE = {
+  barn: 'barn', farmhouse: 'farmhouse', bakery: 'bakery', dairy: 'dairy',
+  textile: 'textile', mill: 'mill', warehouse: 'warehouse', station: 'station',
+  coop: 'barn', jamshop: 'bakery', house: 'farmhouse',
+};
+
+// Buildings: painted sprite first; the code-drawn 3D box below is the
+// fallback while the image loads (and for the construction scaffold).
 function drawBuilding(ctx, G, b) {
   const st = buildingStyle(b.type);
-  const w = st.w * TILE, h = st.h * TILE, x = b.x, y = b.y;
+  const w = (b.w || st.w) * TILE, h = (b.h || st.h) * TILE, x = b.x, y = b.y;
   if (b.type === 'fence' || b.type === 'lamp' || b.type === 'flowerbed' || b.type === 'road') {
     drawObject(ctx, G, { kind: b.type === 'road' ? 'flowers' : b.type, x: x + TILE / 2, y: y + TILE / 2, tx: b.tx, ty: b.ty, shake: 0 });
+    return;
+  }
+  const spriteName = BUILDING_SPRITE[b.type];
+  if (b.buildT <= 0 && spriteName && spriteReady(spriteName)) {
+    const base = y + h - 2;
+    const sw = w * (b.type === 'coop' ? 1.02 : 1.22);
+    const img = SPRITES[spriteName];
+    const sh = sw * img.naturalHeight / img.naturalWidth;
+    shadow(ctx, x + w / 2 + 8, base + 6, w * 0.56);
+    drawSpriteW(ctx, spriteName, x + w / 2, base, sw);
+    const topY = spriteTopY(spriteName, base, sh);
+    // chimney smoke while a workshop is crafting (or the farmhouse is lived in)
+    if (b.queue.length || b.type === 'farmhouse' || b.type === 'house') {
+      const chx = x + w * 0.74, chy = topY + sh * 0.16 / SQUASH;
+      for (let i = 0; i < 4; i++) { const ph = (G.time * 0.32 + i / 4) % 1;
+        ctx.fillStyle = `rgba(255,255,255,${0.75 * (1 - ph)})`;
+        ctx.beginPath(); ctx.arc(chx + Math.sin(ph * 6 + i) * 8 + ph * 18, chy - ph * 56, 6 + ph * 11, 0, 6.29); ctx.fill(); }
+    }
+    if (b.queue.length) {
+      const job = b.queue[0];
+      progressBar(ctx, x + 8, topY - 24, w - 16, 1 - job.t / job.total, '#5a9ec8', ITEMS[job.out].icon);
+    }
+    if (b.done.length) { ctx.font = '24px serif'; ctx.textAlign = 'center';
+      ctx.fillText('🎁', x + w / 2, topY - 12 - Math.abs(Math.sin(G.time * 3.5)) * 6); }
+    // wooden name sign at the foot of the sprite
+    ctx.font = 'bold 13px Trebuchet MS, sans-serif'; ctx.textAlign = 'center';
+    const label = `${st.icon} ${st.name}`;
+    const tw = ctx.measureText(label).width + 18;
+    ctx.fillStyle = '#a87f4e'; rr(ctx, x + w / 2 - tw / 2, base + 8, tw, 21, 8); ctx.fill();
+    ctx.fillStyle = '#fff3df'; rr(ctx, x + w / 2 - tw / 2 + 2.5, base + 10.5, tw - 5, 16, 6); ctx.fill();
+    ctx.fillStyle = '#6b4a2b'; ctx.fillText(label, x + w / 2, base + 23);
     return;
   }
   const base = y + h - 4;
@@ -590,11 +737,59 @@ export function progressBar(ctx, x, y, w, frac, color, icon) {
   ctx.fillText(Math.round(frac * 100) + '%', x + w - 4, y + 11);
 }
 
+// Painted-sprite objects: kind -> [sprite, height] or [sprite, width, 'w'].
+// Waterfall / hot spring / pier / well / bush / bamboo / flowers / tuft /
+// crate / pumpkins / trough / signpost stay code-drawn (animated water,
+// steam and boats read better in code than as a still sprite).
+const OBJECT_SPRITE = {
+  tree: ['tree', 124], pine: ['pine', 136], sakura: ['sakura', 116], apple: ['apple', 120],
+  windmill: ['windmill', 196], lighthouse: ['lighthouse', 208], clocktower: ['clocktower', 218],
+  stall: ['stall', 132, 'w'], beehive: ['beehive', 58], fence: ['fence', 54, 'w'],
+  lamp: ['lamp', 76], barrel: ['barrel', 46], hay: ['hay', 60, 'w'],
+  sunflower: ['sunflower', 68], lavender: ['lavender', 58, 'w'], mushroom: ['mushroom', 50],
+  rock: ['rock', 58, 'w'], stump: ['stump', 52, 'w'], scarecrow: ['scarecrow', 84],
+  umbrella: ['umbrella', 78, 'w'],
+};
+const SWAY_KINDS = ['tree', 'pine', 'sakura', 'apple', 'sunflower', 'lavender'];
+
 function drawObject(ctx, G, o) {
   const { x, y } = o, t = G.time, sway = Math.sin(t * 1.8 + x * 0.03) * 2.4;
   const shake = o.shake > 0 ? Math.sin(t * 40) * 3.5 * o.shake : 0;
   const big = ['pine', 'tree', 'sakura', 'apple', 'windmill', 'lighthouse', 'waterfall', 'clocktower'].includes(o.kind);
-  shadow(ctx, x, y + 8, big ? 34 : 19);
+  shadow(ctx, x, y + 8, big ? 36 : 19);
+  const sp = OBJECT_SPRITE[o.kind];
+  if (sp && spriteReady(sp[0])) {
+    const rot = SWAY_KINDS.includes(o.kind) ? Math.sin(t * 1.6 + x * 0.04) * 0.018 : 0;
+    if (sp[2] === 'w') drawSpriteW(ctx, sp[0], x + shake, y + 12, sp[1], { rot });
+    else drawSpriteH(ctx, sp[0], x + shake, y + 12, sp[1], { rot });
+    // living overlays the still sprite cannot do itself
+    if (o.kind === 'lamp' && G.night > 0.12) {
+      const grad = ctx.createRadialGradient(x, y - 62, 3, x, y - 62, 78);
+      grad.addColorStop(0, `rgba(255,224,150,${0.55 * G.night + 0.12})`);
+      grad.addColorStop(1, 'rgba(255,224,150,0)');
+      ctx.fillStyle = grad; ctx.beginPath(); ctx.arc(x, y - 62, 78, 0, 6.29); ctx.fill();
+    }
+    if (o.kind === 'lighthouse' && G.night > 0.2) {
+      const a = t * 0.5, ly = y + 12 - 208 / SQUASH * 0.82;
+      const grad = ctx.createRadialGradient(x, ly, 4, x, ly, 250);
+      grad.addColorStop(0, 'rgba(255,233,168,.5)'); grad.addColorStop(1, 'rgba(255,233,168,0)');
+      ctx.fillStyle = grad; ctx.beginPath(); ctx.moveTo(x, ly);
+      ctx.arc(x, ly, 250, a - 0.15, a + 0.15); ctx.closePath(); ctx.fill();
+    }
+    if (o.kind === 'sakura') {
+      ctx.fillStyle = 'rgba(247,195,217,.9)';
+      for (let i = 0; i < 5; i++) { const ph = (t * 0.13 + hash(o.tx + i, o.ty)) % 1;
+        ctx.beginPath(); ctx.ellipse(x - 26 + ph * 58, y - 84 + ph * 92, 4.2, 2.6, ph * 5, 0, 6.29); ctx.fill(); }
+    }
+    if (o.kind === 'beehive') {
+      for (let i = 0; i < 3; i++) { const a = t * 2.6 + i * 2.1;
+        const bx = x + Math.cos(a) * 30, by = y - 34 + Math.sin(a * 1.7) * 11;
+        ctx.fillStyle = '#f2c14e'; ctx.beginPath(); ctx.ellipse(bx, by, 4.4, 3.4, a, 0, 6.29); ctx.fill();
+        ctx.fillStyle = 'rgba(255,255,255,.85)';
+        ctx.beginPath(); ctx.ellipse(bx, by - 4.4, 4.6, 2.2, 0.4, 0, 6.29); ctx.fill(); }
+    }
+    return;
+  }
   ctx.save(); ctx.translate(x + shake, y);
   ctx.scale(1, 1 / SQUASH);   // upright things stand up out of the tilted ground
   if (o.kind === 'pine') {
@@ -1136,14 +1331,32 @@ const ANIMAL_STYLE = {
   cat:     { body: '#f2a65a', head: '#f2a65a', size: 0.78, icon: '💗' },
   dog:     { body: '#c98a5a', head: '#c98a5a', size: 0.98,  icon: '💗' },
   horse:   { body: '#e8b48a', head: '#e8b48a', size: 1.75,  icon: '🥕' },
+  goat:    { body: '#f3ead8', head: '#f3ead8', size: 1.1,   icon: '🥛' },
+  rabbit:  { body: '#fdf6ec', head: '#fdf6ec', size: 0.7,   icon: '💗' },
+  fox:     { body: '#e8873c', head: '#e8873c', size: 0.85,  icon: '💗' },
+  deer:    { body: '#d9a066', head: '#d9a066', size: 1.2,   icon: '💗' },
 };
+// Painted sprite heights per animal (the art faces right; flip when walking left).
+const ANIMAL_SPRITE_H = { horse: 94, cow: 80, sheep: 74, pig: 70, chicken: 54,
+  duck: 54, cat: 52, dog: 60, goat: 68, rabbit: 50, fox: 58, deer: 78 };
 
 export function drawAnimal(ctx, G, a) {
   const st = ANIMAL_STYLE[a.kind], s = st.size, t = G.time;
   const moving = a.state === 'walk';
-  const bob = moving ? Math.abs(Math.sin(t * 9 + a.x * 0.05)) * 3 : Math.sin(t * 2 + a.x * 0.05) * 0.8;
+  const bob = moving ? Math.abs(Math.sin(t * 9 + a.x * 0.05)) * 3.4 : Math.sin(t * 2 + a.x * 0.05) * 0.9;
   const flip = Math.cos(a.dir) < 0 ? -1 : 1;
   shadow(ctx, a.x, a.y + 8 * s, 20 * s);
+  if (spriteReady(a.kind)) {
+    const h = ANIMAL_SPRITE_H[a.kind] || 64;
+    const lean = moving ? Math.sin(t * 9 + a.x * 0.05) * 0.035 : (a.state === 'graze' ? 0.05 : 0);
+    drawSpriteH(ctx, a.kind, a.x, a.y + 11 - bob, h, { flip: flip < 0, rot: lean * flip });
+    const topY = spriteTopY(a.kind, a.y + 11, h);
+    ctx.font = '18px serif'; ctx.textAlign = 'center';
+    if (a.ready) ctx.fillText(st.icon, a.x, topY - 8 - Math.abs(Math.sin(t * 3.6)) * 5);
+    else if (a.kind === 'horse' && a.wild && !a.tamed) ctx.fillText('🥕?', a.x, topY - 8 + Math.sin(t * 2.6) * 3);
+    else if (a.hearts > 0) ctx.fillText('💗', a.x + Math.sin(t * 5) * 6, topY - 6 - (1 - a.hearts) * 16);
+    return;
+  }
   ctx.save(); ctx.translate(a.x, a.y - bob); ctx.scale(flip * s, s / SQUASH);
   // legs with little hooves/feet
   ctx.strokeStyle = 'rgba(90,65,45,.9)'; ctx.lineWidth = 5; ctx.lineCap = 'round';
@@ -1211,9 +1424,24 @@ export function drawAnimal(ctx, G, a) {
   else if (a.hearts > 0) ctx.fillText('💗', a.x + Math.sin(t * 5) * 6, a.y - 44 * s - (1 - a.hearts) * 16);
 }
 
-export function drawPerson(ctx, x, y, color, icon, t, moving, name) {
+export function drawPerson(ctx, x, y, color, icon, t, moving, name, sprite, flip) {
   const bob = moving ? Math.abs(Math.sin(t * 10)) * 4.4 : Math.sin(t * 2.2) * 1;
   shadow(ctx, x, y + 15, 18);
+  if (sprite && spriteReady(sprite)) {
+    const h = sprite === 'kid' ? 78 : 94;
+    const sway = moving ? Math.sin(t * 10) * 0.045 : Math.sin(t * 2.2) * 0.012;
+    drawSpriteH(ctx, sprite, x, y + 15 - bob, h, { flip: !!flip, rot: sway });
+    const topY = spriteTopY(sprite, y + 15, h);
+    if (icon) { ctx.font = '19px serif'; ctx.textAlign = 'center';
+      ctx.fillText(icon, x + 24, topY + 16 - bob); }
+    if (name) {
+      ctx.font = 'bold 12.5px Trebuchet MS, sans-serif'; ctx.textAlign = 'center';
+      const tw = ctx.measureText(name).width + 15;
+      ctx.fillStyle = 'rgba(255,250,238,.9)'; rr(ctx, x - tw / 2, y + 19, tw, 18, 9); ctx.fill();
+      ctx.fillStyle = '#6b4a2b'; ctx.fillText(name, x, y + 32.5);
+    }
+    return;
+  }
   ctx.save(); ctx.translate(x, y - bob); ctx.scale(1.38, 1.38 / SQUASH);
   const lp = moving ? Math.sin(t * 10) * 8.5 : 0;
   // legs with shoes
@@ -1268,21 +1496,28 @@ export function drawPerson(ctx, x, y, color, icon, t, moving, name) {
 function drawPlayer(ctx, G) {
   const p = G.player;
   const bob = p.moving ? Math.abs(Math.sin(G.time * 10)) * 4.4 : Math.sin(G.time * 2.2);
-  const hatY = (p.riding ? p.y - 52 : p.y) - 66 - bob;
+  const flip = Math.cos(p.dir) < 0;
+  const hatY = (p.riding ? p.y - 58 : p.y) - 92 - bob;
   if (p.riding && G.horse) {
     const h = { ...G.horse, x: p.x, y: p.y, dir: p.dir, state: p.moving ? 'walk' : 'idle' };
     drawAnimal(ctx, G, h);
-    drawPerson(ctx, p.x, p.y - 52, '#e57ba0', null, G.time, false);
+    // rider sits up on the pony's back, smaller than standing
+    if (spriteReady('player'))
+      drawSpriteH(ctx, 'player', p.x - (flip ? -6 : 6), p.y - 34 - bob * 0.7, 76, { flip });
+    else drawPerson(ctx, p.x, p.y - 52, '#e57ba0', null, G.time, false);
+  } else if (spriteReady('player')) {
+    drawPerson(ctx, p.x, p.y, '#e57ba0', null, G.time, p.moving, null, 'player', flip);
   } else {
     drawPerson(ctx, p.x, p.y, '#e57ba0', null, G.time, p.moving);
+    // straw hat with a pink ribbon and flower, like the concept heroine
+    const hy = p.y - 66 - bob;
+    ctx.fillStyle = '#f2d98a'; ctx.beginPath();
+    ctx.ellipse(p.x, hy, 24, 8, 0, 0, 6.29); ctx.fill();
+    ctx.fillStyle = '#ecd078'; ctx.beginPath();
+    ctx.ellipse(p.x, hy - 5, 14.5, 9.5, 0, Math.PI, 0); ctx.fill();
+    ctx.fillStyle = '#e57ba0'; ctx.fillRect(p.x - 14.5, hy - 7.5, 29, 5);
+    drawFlower(ctx, p.x + 14, hy - 6, 4.4, '#ffffff');
   }
-  // straw hat with a pink ribbon and flower, like the concept heroine
-  ctx.fillStyle = '#f2d98a'; ctx.beginPath();
-  ctx.ellipse(p.x, hatY, 24, 8, 0, 0, 6.29); ctx.fill();
-  ctx.fillStyle = '#ecd078'; ctx.beginPath();
-  ctx.ellipse(p.x, hatY - 5, 14.5, 9.5, 0, Math.PI, 0); ctx.fill();
-  ctx.fillStyle = '#e57ba0'; ctx.fillRect(p.x - 14.5, hatY - 7.5, 29, 5);
-  drawFlower(ctx, p.x + 14, hatY - 6, 4.4, '#ffffff');
   if (G.nearLabel) {
     ctx.font = 'bold 15px Trebuchet MS, sans-serif'; ctx.textAlign = 'center';
     const tw = ctx.measureText(G.nearLabel).width + 22;
@@ -1293,7 +1528,7 @@ function drawPlayer(ctx, G) {
 
 function drawMerchant(ctx, G) {
   const m = G.merchant, t = G.time;
-  const body = m.kind === 'finished' ? '#9a7ec8' : '#5da873';
+  const body = m.kind === 'special' ? '#d9a441' : m.kind === 'finished' ? '#9a7ec8' : '#5da873';
   shadow(ctx, m.x, m.y + 20, 72);
   ctx.save(); ctx.translate(m.x, m.y); ctx.scale(1, 1 / SQUASH);
   // cargo box with a canvas top and painted goods
@@ -1301,7 +1536,7 @@ function drawMerchant(ctx, G) {
   ctx.fillStyle = body; rr(ctx, -82, -72, 108, 62, 11); ctx.fill();
   ctx.fillStyle = '#fff6ea'; rr(ctx, -74, -64, 92, 42, 8); ctx.fill();
   ctx.font = '30px serif'; ctx.textAlign = 'center';
-  ctx.fillText(m.kind === 'finished' ? '🍰🧀' : '🌾🥚', -28, -32);
+  ctx.fillText(m.kind === 'special' ? '✨🍰' : m.kind === 'finished' ? '🍰🧀' : '🌾🥚', -28, -32);
   ctx.fillStyle = 'rgba(255,255,255,.5)'; rr(ctx, -82, -72, 108, 12, 6); ctx.fill();
   // crates stacked on top
   ctx.fillStyle = '#b08954'; rr(ctx, -72, -92, 30, 22, 4); ctx.fill();
@@ -1322,9 +1557,11 @@ function drawMerchant(ctx, G) {
     ctx.fillStyle = '#b08954'; ctx.beginPath(); ctx.arc(dx, 6, 3.2, 0, 6.29); ctx.fill();
   });
   ctx.restore();
-  drawPerson(ctx, m.x + 96, m.y + 6, body, '💰', t, false);
+  drawPerson(ctx, m.x + 96, m.y + 6, body, m.kind === 'special' ? '✨' : '💰', t, false, null,
+    m.kind === 'raw' ? 'boy' : 'merchant');
   ctx.font = 'bold 15px Trebuchet MS, sans-serif'; ctx.textAlign = 'center';
-  const label = `${m.name} · ${m.kind === 'finished' ? 'Finished goods' : 'Raw goods'} · leaves ${Math.ceil(m.stayT)}s`;
+  const label = `${m.name} · ${m.kind === 'special' ? '✨ Special rare orders'
+    : m.kind === 'finished' ? 'Finished goods' : 'Raw goods'} · leaves ${Math.ceil(m.stayT)}s`;
   const tw = ctx.measureText(label).width + 22;
   ctx.fillStyle = 'rgba(255,250,238,.96)'; rr(ctx, m.x - tw / 2, m.y - 128, tw, 26, 13); ctx.fill();
   ctx.fillStyle = '#6b4a2b'; ctx.fillText(label, m.x, m.y - 110);
@@ -1332,15 +1569,61 @@ function drawMerchant(ctx, G) {
 
 function drawGhost(ctx, G) {
   const g = G.buildGhost, st = buildingStyle(g.type);
-  const w = st.w * TILE, h = st.h * TILE;
-  ctx.fillStyle = g.ok ? 'rgba(110,220,120,.45)' : 'rgba(235,90,90,.5)';
+  const w = (g.w || st.w) * TILE, h = (g.h || st.h) * TILE;
+  ctx.fillStyle = g.ok ? 'rgba(110,220,120,.4)' : 'rgba(235,90,90,.45)';
   rr(ctx, g.tx * TILE, g.ty * TILE, w, h, 8); ctx.fill();
+  // footprint grid so the occupied tiles are unambiguous
+  ctx.strokeStyle = 'rgba(255,255,255,.55)'; ctx.lineWidth = 1.6;
+  for (let i = 1; i < (g.w || st.w); i++) { ctx.beginPath();
+    ctx.moveTo(g.tx * TILE + i * TILE, g.ty * TILE); ctx.lineTo(g.tx * TILE + i * TILE, g.ty * TILE + h); ctx.stroke(); }
+  for (let i = 1; i < (g.h || st.h); i++) { ctx.beginPath();
+    ctx.moveTo(g.tx * TILE, g.ty * TILE + i * TILE); ctx.lineTo(g.tx * TILE + w, g.ty * TILE + i * TILE); ctx.stroke(); }
   ctx.strokeStyle = g.ok ? '#3f9a4e' : '#c0392b'; ctx.lineWidth = 3;
   ctx.setLineDash([8, 6]); rr(ctx, g.tx * TILE, g.ty * TILE, w, h, 8); ctx.stroke(); ctx.setLineDash([]);
-  ctx.font = '34px serif'; ctx.textAlign = 'center';
-  ctx.fillText(st.icon, g.tx * TILE + w / 2, g.ty * TILE + h / 2 + 12);
+  // translucent sprite preview of what will stand here
+  const spName = BUILDING_SPRITE[g.type] || (OBJECT_SPRITE[g.type] || [])[0];
+  const shown = spName && drawSpriteW(ctx, spName, g.tx * TILE + w / 2, g.ty * TILE + h - 2,
+    Math.max(w * 1.1, 54), { alpha: 0.78 });
+  if (!shown) { ctx.font = '34px serif'; ctx.textAlign = 'center';
+    ctx.fillText(st.icon, g.tx * TILE + w / 2, g.ty * TILE + h / 2 + 12); }
+  ctx.font = 'bold 14px Trebuchet MS, sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = '#fff';
+  const rotHint = (g.w || st.w) !== (g.h || st.h) ? ' · R rotate' : '';
+  ctx.fillText(g.ok ? `${st.name} — click to build${rotHint}` : 'Cannot build here',
+    g.tx * TILE + w / 2, g.ty * TILE - 10);
+}
+
+// Red demolition marker over the hovered self-built building / road tile.
+function drawDemolishMark(ctx, G) {
+  const d = G.demolishTile;
+  const w = (d.w || 1) * TILE, h = (d.h || 1) * TILE;
+  ctx.fillStyle = d.ok ? 'rgba(235,90,90,.38)' : 'rgba(120,120,120,.3)';
+  rr(ctx, d.tx * TILE, d.ty * TILE, w, h, 8); ctx.fill();
+  ctx.strokeStyle = d.ok ? '#c0392b' : '#888'; ctx.lineWidth = 3.4;
+  ctx.setLineDash([8, 6]); rr(ctx, d.tx * TILE, d.ty * TILE, w, h, 8); ctx.stroke(); ctx.setLineDash([]);
+  ctx.font = '30px serif'; ctx.textAlign = 'center';
+  ctx.fillText(d.ok ? '🧨' : '🔒', d.tx * TILE + w / 2, d.ty * TILE + h / 2 + 10);
   ctx.font = 'bold 14px Trebuchet MS, sans-serif'; ctx.fillStyle = '#fff';
-  ctx.fillText(g.ok ? `${st.name} — click to build` : 'Cannot build here', g.tx * TILE + w / 2, g.ty * TILE - 10);
+  ctx.fillText(d.label, d.tx * TILE + w / 2, d.ty * TILE - 10);
+}
+
+// Unbought land plots: dashed boundary + price sign. The land is walkable
+// either way (no unlock gates) — buying it tills it into farmable soil.
+function drawPlots(ctx, G) {
+  if (!G.plots) return;
+  for (const plot of G.plots) {
+    if (plot.owned) continue;
+    const x = plot.tx * TILE, y = plot.ty * TILE, w = plot.w * TILE, h = plot.h * TILE;
+    ctx.fillStyle = 'rgba(255,240,200,.20)';
+    rr(ctx, x, y, w, h, 12); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,250,238,.95)'; ctx.lineWidth = 3;
+    ctx.setLineDash([12, 9]); rr(ctx, x, y, w, h, 12); ctx.stroke(); ctx.setLineDash([]);
+    ctx.font = 'bold 15px Trebuchet MS, sans-serif'; ctx.textAlign = 'center';
+    const label = G.cam.zoom < 0.72 ? `🗺️ ${plot.name} · ${plot.price} 🪙`
+      : `🗺️ ${plot.name} · ${plot.price} 🪙 — press E here to buy & till`;
+    const tw = ctx.measureText(label).width + 24;
+    ctx.fillStyle = 'rgba(80,55,30,.92)'; rr(ctx, x + w / 2 - tw / 2, y + h / 2 - 16, tw, 30, 15); ctx.fill();
+    ctx.fillStyle = '#fff7e8'; ctx.fillText(label, x + w / 2, y + h / 2 + 5);
+  }
 }
 
 function drawEffects(ctx, G) {
@@ -1419,7 +1702,12 @@ export function drawMinimap(ctx, G) {
   }
   ctx.fillStyle = '#c65a4a';
   for (const b of G.world.buildings) { const st = buildingStyle(b.type);
-    ctx.fillRect(b.x * sx, b.y * sy, st.w * TILE * sx, st.h * TILE * sy); }
+    ctx.fillRect(b.x * sx, b.y * sy, (b.w || st.w) * TILE * sx, (b.h || st.h) * TILE * sy); }
+  if (G.plots) for (const plot of G.plots) if (!plot.owned) {
+    ctx.strokeStyle = '#fff3d6'; ctx.lineWidth = 1.6; ctx.setLineDash([3, 3]);
+    ctx.strokeRect(plot.tx * TILE * sx, plot.ty * TILE * sy, plot.w * TILE * sx, plot.h * TILE * sy);
+    ctx.setLineDash([]);
+  }
   ctx.font = '9px Trebuchet MS, sans-serif'; ctx.textAlign = 'center';
   for (const lm of G.world.landmarks) {
     ctx.fillStyle = 'rgba(255,250,238,.9)';
@@ -1434,7 +1722,8 @@ export function drawMinimap(ctx, G) {
     ctx.font = '13px serif'; ctx.fillText('🚩', G.waypoint.x * sx, G.waypoint.y * sy);
   }
   if (G.merchant.present) { ctx.font = '15px serif';
-    ctx.fillText('🚚', G.merchant.x * sx, G.merchant.y * sy - 4 - Math.abs(Math.sin(G.time * 4)) * 3); }
+    ctx.fillText(G.merchant.kind === 'special' ? '✨' : '🚚',
+      G.merchant.x * sx, G.merchant.y * sy - 4 - Math.abs(Math.sin(G.time * 4)) * 3); }
   // quest target marker
   if (G.questTarget) { ctx.font = '15px serif';
     ctx.fillText('❗', G.questTarget.x * sx, G.questTarget.y * sy - 6 - Math.abs(Math.sin(G.time * 4)) * 4); }

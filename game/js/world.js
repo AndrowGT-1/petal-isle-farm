@@ -121,6 +121,9 @@ export function buildWorld() {
   for (let i = 0; i < 4; i++) addA('sheep', 10 + rnd() * 6, 20 + rnd() * 4);
   for (let i = 0; i < 2; i++) addA('pig', 26 + rnd() * 3, 20 + rnd() * 3);
   addA('duck', 54, 14); addA('duck', 56, 16); addA('cat', 34, 32); addA('dog', 23, 27);
+  addA('goat', 21, 22); addA('goat', 24, 21);          // goats give milk too
+  addA('rabbit', 17, 32); addA('rabbit', 28, 30);      // ambient meadow friends
+  addA('deer', 12, 13); addA('fox', 47, 21);
   addA('horse', 20, 18, true);            // the wild pony to tame
 
   const npcs = [
