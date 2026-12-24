@@ -5,7 +5,8 @@
 
 import { ITEMS, CROPS, RECIPES, BUILDINGS, QUESTS, NPC_LINES, MERCHANT_NAMES, ANIMAL_SHOP } from './data.js';
 import { TILE, MW, MH, T, buildWorld, tileAt, walkable, heightAt, tileHeight } from './world.js';
-import { drawWorld, drawMinimap, buildingStyle, SQUASH, invalidateGround } from './render.js';
+import { drawWorld, drawMinimap, drawInterior, INTERIOR, interiorKind,
+         buildingStyle, SQUASH, invalidateGround } from './render.js';
 
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
@@ -38,6 +39,8 @@ const G = {
     { id: 'east',      name: 'East Meadow',    tx: 59, ty: 20, w: 8, h: 6, price: 420, owned: false },
   ],
   pavedRoads: [],   // "tx,ty" of player-paved stone roads (for save/demolish)
+  interior: null,   // {building, kind, px, py, moving, returnX, returnY}
+  fenceDrag: null, fenceLine: null,   // drag-to-build fence run
 };
 G.horse = G.world.animals.find(a => a.kind === 'horse');
 // Your starting livestock (two hens, one sheep); the rest of the island's
@@ -152,7 +155,8 @@ function refreshHud() {
 // behind a house (and be hidden by it) but never through its walls.
 // Movement resolves per-axis, so you slide along walls and fences.
 const SOLID_OBJECTS = {
-  tree: 15, pine: 15, sakura: 15, apple: 15, windmill: 30, lighthouse: 28,
+  tree: 15, pine: 15, sakura: 15, apple: 15, peach: 15, pear: 15,
+  windmill: 30, lighthouse: 28,
   clocktower: 26, well: 22, beehive: 18, barrel: 15, hay: 20, rock: 19,
   stump: 17, lamp: 10, scarecrow: 12, trough: 18, signpost: 10,
 };
@@ -165,6 +169,7 @@ function solidAt(x, y, r = 12, fromX, fromY) {
     if (dh > 0.55 && ![T.ROAD, T.PLAZA, T.BRIDGE, T.STONE_ROAD].includes(t)) return true;
   }
   for (const b of G.world.buildings) {
+    if (b.type === 'gate') continue;   // gates are walk-through
     if (b.type === 'fence' || b.type === 'lamp' || b.type === 'flowerbed') {
       if (b.type === 'fence' && x > b.x - r && x < b.x + TILE + r &&
           y > b.y + TILE * 0.35 - r && y < b.y + TILE + r) return true;
@@ -253,6 +258,7 @@ function findPath(sx, sy, tx, ty) {
 }
 function updatePlayer(dt) {
   const p = G.player; let mx = 0, my = 0;
+  if (G.interior) { updateInterior(dt); return; }
   if (G.mode === 'walk' && !G.panel) {
     if (G.keys.a || G.keys.arrowleft) mx -= 1;
     if (G.keys.d || G.keys.arrowright) mx += 1;
@@ -489,6 +495,85 @@ function buyAnimal(entry) {
   refreshHotbar(); saveGame(); openBackpack();
 }
 
+// ------------------------------------------------------------------ interiors
+// Every building opens: E at the door steps inside a painted room; the
+// machine crafts, the bed sleeps & saves, shelves show stock, and the door
+// mat leads back out to exactly where you stood.
+function enterBuilding(b) {
+  if (G.player.riding) dismount();
+  G.interior = { building: b, kind: interiorKind(b.type),
+    px: INTERIOR.door.x, py: INTERIOR.door.y - 56, moving: false,
+    returnX: G.player.x, returnY: G.player.y };
+  G.clickTarget = null; closePanel(); toggleBuild(false);
+  sfx.pop();
+  toast(`🚪 Inside the ${buildingStyle(b.type).name} — WASD to walk, E at the glowing spots, door mat to leave.`, 4.5);
+}
+function exitBuilding() {
+  const room = G.interior; if (!room) return;
+  G.player.x = room.returnX; G.player.y = room.returnY;
+  G.cam.x = room.returnX; G.cam.y = room.returnY;
+  G.interior = null; closePanel(); sfx.pop();
+}
+function interiorSolid(x, y) {
+  const f = INTERIOR.floor;
+  if (x < f.x || x > f.x + f.w || y < f.y || y > f.y + f.h) return true;
+  return INTERIOR[G.interior.kind].solid.some(([sx, sy, sw, sh]) =>
+    x > sx && x < sx + sw && y > sy && y < sy + sh);
+}
+function updateInterior(dt) {
+  const room = G.interior; let mx = 0, my = 0;
+  if (!G.panel) {
+    if (G.keys.a || G.keys.arrowleft) mx -= 1;
+    if (G.keys.d || G.keys.arrowright) mx += 1;
+    if (G.keys.w || G.keys.arrowup) my -= 1;
+    if (G.keys.s || G.keys.arrowdown) my += 1;
+  }
+  room.moving = !!(mx || my);
+  if (room.moving) {
+    const len = Math.hypot(mx, my) || 1;
+    const speed = 265 * (G.keys.shift ? 1.5 : 1);
+    const nx = room.px + mx / len * speed * dt;
+    const ny = room.py + my / len * speed * dt;
+    if (!interiorSolid(nx, room.py)) room.px = nx;
+    if (!interiorSolid(room.px, ny)) room.py = ny;
+    G.player.dir = Math.atan2(my, mx);
+    // stepping onto the door mat leaves the building
+    if (Math.abs(room.px - INTERIOR.door.x) < 56 && room.py > INTERIOR.door.y - 16)
+      exitBuilding();
+  }
+}
+function interiorInteract() {
+  const room = G.interior; if (!room) return false;
+  if (Math.hypot(room.px - INTERIOR.door.x, room.py - INTERIOR.door.y) < 110) {
+    exitBuilding(); return true;
+  }
+  const spot = INTERIOR[room.kind].spots
+    .find(s => Math.hypot(room.px - s.x, room.py - s.y) < 130);
+  if (!spot) return false;
+  const b = room.building;
+  if (spot.id === 'machine') {
+    if (RECIPES[b.type]) openWorkshop(b);
+    else if (b.type === 'warehouse' || b.type === 'barn' || b.type === 'coop') openBackpack();
+    else if (b.type === 'station') openStation();
+    else toast(`${buildingStyle(b.type).icon} ${buildingStyle(b.type).desc || 'Cosy in here.'}`);
+  } else if (spot.id === 'shelves') openBackpack();
+  else if (spot.id === 'bed') {
+    saveGame(); sfx.ding();
+    if (G.hour > 18 || G.hour < 6) {
+      G.day++; G.hour = 7; G.weather = Math.random() < 0.3 ? 'rain' : 'sunny';
+      toast(`🌅 Slept till morning — Day ${G.day}. Saved. Sweet dreams, farmer.`, 4.5);
+    } else toast('💾 Saved. A little rest, then back to the fields.', 3.5);
+    burst(room.px, room.py - 60, '💤');
+  } else if (spot.id === 'table') {
+    G.coins += 5; refreshHotbar(); sfx.coin();
+    toast('🍰 Cake and tea. +5 🪙 of good luck!'); burst(room.px, room.py - 60, '🍰');
+  } else if (spot.id === 'fire') {
+    burst(room.px, room.py - 60, '🔥'); sfx.splash();
+    toast('🔥 Warm toes, happy farmer.');
+  }
+  return true;
+}
+
 // ------------------------------------------------------------------ interaction
 function findNear() {
   const p = G.player;
@@ -500,11 +585,9 @@ function findNear() {
     const cx = b.x + (b.w || st.w) * TILE / 2, cy = b.y + (b.h || st.h) * TILE;
     if (Math.hypot(p.x - cx, p.y - cy) < 92) {
       if (b.buildT > 0) return { label: `🔨 ${st.name} under construction…`, act: () => toast('The construction crew is on it!') };
-      if (RECIPES[b.type]) return { label: `E — ${st.icon} ${st.name} workshop`, act: () => openWorkshop(b) };
-      if (b.type === 'station') return { label: 'E — Station timetable', act: openStation };
-      if (b.type === 'farmhouse') return { label: 'E — Rest & save', act: () => { saveGame(); sfx.ding(); toast('💾 Saved. Sweet dreams, farmer.'); } };
-      if (b.type === 'warehouse') return { label: 'E — Warehouse', act: openBackpack };
-      return { label: `${st.icon} ${st.name}`, act: () => toast(st.desc || st.name) };
+      if (b.type === 'fence' || b.type === 'gate' || b.type === 'lamp' || b.type === 'flowerbed') continue;
+      // Every house opens — step inside; crafting/sleeping/stock live there.
+      return { label: `E — 🚪 Enter the ${st.name}`, act: () => enterBuilding(b) };
     }
   }
   for (const n of G.world.npcs) if (dist(p, n) < 76)
@@ -541,6 +624,8 @@ function findNear() {
       tree: ['Chop wood 🪵', () => chop(o, 'wood')], pine: ['Chop wood 🪵', () => chop(o, 'wood')],
       sakura: ['Shake petals 🌸', () => { burst(o.x, o.y - 40, '🌸'); o.shake = 1; }],
       apple: ['Pick apples 🍎', () => { gain('apple', 2, o.x, o.y); o.shake = 1; sfx.pop(); }],
+      peach: ['Pick peaches 🍑', () => { gain('peach', 2, o.x, o.y); o.shake = 1; sfx.pop(); }],
+      pear: ['Pick pears 🍐', () => { gain('pear', 2, o.x, o.y); o.shake = 1; sfx.pop(); }],
       rock: ['Mine stone 🪨', () => chop(o, 'stone')],
       bush: ['Pick berries 🍓', () => { gain('strawberry', 1, o.x, o.y); sfx.pop(); }],
       mushroom: ['Gather mushrooms 🍄', () => { gain('mushroom', 2, o.x, o.y); sfx.pop(); }],
@@ -637,7 +722,8 @@ function demolishBuilding(b) {
   const st = BUILDINGS[b.type];
   if (!b.owned || !st) { toast('🔒 Only buildings you built yourself can be demolished.'); return false; }
   const refundCoins = Math.floor(st.cost / 2);
-  const refundWood = Math.floor(st.wood / 2), refundStone = Math.floor(st.stone / 2);
+  const refundWood = b.type === 'fence' || b.type === 'gate' ? 1 : Math.floor(st.wood / 2);
+  const refundStone = Math.floor(st.stone / 2);
   G.coins += refundCoins;
   if (refundWood) gain('wood', refundWood);
   if (refundStone) gain('stone', refundStone);
@@ -835,8 +921,11 @@ function openHelp() {
     <tr><td><b>Tab</b></td><td>Preview mode: click ground to walk there, click things to use them</td></tr>
     <tr><td><b>E</b></td><td>Interact: plant, water, harvest, collect, talk, trade, ride</td></tr>
     <tr><td><b>1–6</b></td><td>Choose seed (wheat, carrot, strawberry, pumpkin, cane, cotton)</td></tr>
-    <tr><td><b>B</b></td><td>Build menu — place workshops, roads & fences anywhere green ·
-      <b>R</b> rotates the footprint · 🧨 demolish refunds half (your buildings & roads only)</td></tr>
+    <tr><td><b>B</b></td><td>Build menu — place workshops & roads anywhere green ·
+      <b>fences: drag</b> a straight run and it joins into an enclosure, 🚪 gate on a segment to walk through ·
+      <b>R</b> rotates the footprint · 🧨 demolish refunds half (your buildings, fences & roads only)</td></tr>
+    <tr><td><b>🚪 Doors</b></td><td>Every house opens — press <b>E</b> at a door to step inside:
+      craft at the machine, sleep &amp; save in bed, check stock on shelves, leave by the door mat</td></tr>
     <tr><td><b>I</b></td><td>Backpack, warehouse, hiring workers & assigning their jobs
       (🌾 harvest / 💧 water / 🧺 collect)</td></tr>
     <tr><td><b>🗺️ Land</b></td><td>Dashed plots are for sale — stand on one and press E to buy &amp; till it into farmland</td></tr>
@@ -893,6 +982,8 @@ function refreshGhost() {
   G.buildGhost = { type: G.buildSel, tx, ty, w, h, ok: ghostOk(G.buildSel, tx, ty) };
 }
 function ghostOk(type, tx, ty) {
+  if (type === 'gate')   // a gate replaces one of your fence segments
+    return G.world.buildings.some(b => b.type === 'fence' && b.owned && b.tx === tx && b.ty === ty);
   const { w, h } = ghostSize(type);
   let hMin = 99, hMax = -99;
   for (let y = ty; y < ty + h; y++) for (let x = tx; x < tx + w; x++) {
@@ -917,7 +1008,12 @@ function placeBuilding() {
   if (G.coins < st.cost || (G.inv.wood || 0) < st.wood || (G.inv.stone || 0) < st.stone) {
     toast(`Need ${st.cost} 🪙, ${st.wood} 🪵, ${st.stone} 🪨 — chop trees and mine rocks!`); return; }
   G.coins -= st.cost; spend('wood', st.wood); spend('stone', st.stone);
-  if (g.type === 'road') {
+  if (g.type === 'gate') {
+    const seg = G.world.buildings.find(b => b.type === 'fence' && b.tx === g.tx && b.ty === g.ty);
+    if (seg) seg.type = 'gate';
+    burst(g.tx * TILE + 20, g.ty * TILE + 10, '🚪'); sfx.pop();
+    toast('🚪 Gate hung — walk straight through your fence here.');
+  } else if (g.type === 'road') {
     G.world.tiles[g.ty * MW + g.tx] = T.STONE_ROAD;
     G.pavedRoads.push(g.tx + ',' + g.ty);
     invalidateGround();
@@ -925,15 +1021,18 @@ function placeBuilding() {
   } else {
     const { w, h } = ghostSize(g.type);
     const site = { type: g.type, tx: g.tx, ty: g.ty, x: g.tx * TILE, y: g.ty * TILE,
-      w, h, owned: true, queue: [], done: [], level: 1, buildT: 1, smoke: 0 };
+      w, h, owned: true, queue: [], done: [], level: 1,
+      buildT: st.buildSec >= 8 ? 1 : 0, smoke: 0 };
     G.world.buildings.push(site);
     // The construction crew shows up and hammers until it is done.
     if (st.buildSec >= 8) {
       G.crew.push({ x: site.x + 14, y: site.y + h * TILE - 6, phase: Math.random() * 6, site });
       G.crew.push({ x: site.x + w * TILE - 14, y: site.y + h * TILE - 2, phase: Math.random() * 6, site });
     }
-    sfx.thud(); toast(`🔨 Construction crew started on the ${st.name}! Foundation → frame → roof (${st.buildSec}s)`);
-    if (g.type === 'fence' || g.type === 'lamp' || g.type === 'flowerbed') { /* decor stays selected */ }
+    sfx.thud();
+    if (st.buildSec >= 8) toast(`🔨 Construction crew started on the ${st.name}! Foundation → frame → roof (${st.buildSec}s)`);
+    else if (g.type === 'fence') toast('🚧 Fence up! Drag to run a whole enclosure, gate from the build menu.');
+    if (g.type === 'fence' || g.type === 'gate' || g.type === 'lamp' || g.type === 'flowerbed') { /* decor stays selected */ }
     else { G.buildSel = null; G.buildGhost = null; }
   }
   refreshHotbar(); toggleBuild(true);
@@ -948,9 +1047,53 @@ function screenToWorld(e) {
   return { x: G.cam.x + (sx - canvas.width / 2) / G.cam.zoom,
            y: G.cam.y + (sy - canvas.height / 2) / (G.cam.zoom * SQUASH), sx, sy };
 }
+// Drag-to-build fences: press, drag a straight run (horizontal or
+// vertical, whichever dominates), release — segments join into one neat
+// enclosure side. Corners come from dragging the next side from the end.
+function fenceLineTiles(x0, y0, x1, y1) {
+  const tiles = [];
+  if (Math.abs(x1 - x0) >= Math.abs(y1 - y0)) {
+    const step = x1 >= x0 ? 1 : -1;
+    for (let x = x0; ; x += step) { tiles.push({ tx: x, ty: y0 }); if (x === x1) break; }
+  } else {
+    const step = y1 >= y0 ? 1 : -1;
+    for (let y = y0; ; y += step) { tiles.push({ tx: x0, ty: y }); if (y === y1) break; }
+  }
+  return tiles.map(t => ({ ...t, ok: ghostOk('fence', t.tx, t.ty) }));
+}
+function buildFenceLine() {
+  const line = (G.fenceLine || []).filter(s => s.ok);
+  G.fenceLine = null; G.fenceDrag = null;
+  if (!line.length) return;
+  const st = BUILDINGS.fence;
+  const afford = Math.min(line.length,
+    Math.floor(G.coins / st.cost), Math.floor((G.inv.wood || 0) / st.wood));
+  if (!afford) { toast(`Need ${st.cost} 🪙 + ${st.wood} 🪵 per fence segment — chop some wood!`); return; }
+  const built = line.slice(0, afford);
+  G.coins -= afford * st.cost; spend('wood', afford * st.wood);
+  for (const seg of built) G.world.buildings.push({
+    type: 'fence', tx: seg.tx, ty: seg.ty, x: seg.tx * TILE, y: seg.ty * TILE,
+    w: 1, h: 1, owned: true, queue: [], done: [], level: 1, buildT: 0, smoke: 0 });
+  sfx.thud();
+  burst(built[built.length - 1].tx * TILE + 20, built[built.length - 1].ty * TILE + 10, '🚧');
+  toast(afford < line.length
+    ? `🚧 Built ${afford} fence segments (ran out of coins/wood for the rest).`
+    : `🚧 Fence run built — ${afford} segments joined. Drag the next side to enclose, add a 🚪 gate to walk through.`);
+  refreshHotbar(); saveGame();
+}
+canvas.addEventListener('mousedown', e => {
+  if (!G.started || G.interior || G.buildSel !== 'fence') return;
+  const w = screenToWorld(e);
+  G.fenceDrag = { tx: Math.floor(w.x / TILE), ty: Math.floor(w.y / TILE) };
+  G.fenceLine = fenceLineTiles(G.fenceDrag.tx, G.fenceDrag.ty, G.fenceDrag.tx, G.fenceDrag.ty);
+});
+canvas.addEventListener('mouseup', () => {
+  if (G.fenceDrag) { buildFenceLine(); G.suppressClick = true; }
+});
 canvas.addEventListener('mousemove', e => {
   const w = screenToWorld(e); G.mouse = w;
   const tx = Math.floor(w.x / TILE), ty = Math.floor(w.y / TILE);
+  if (G.fenceDrag) G.fenceLine = fenceLineTiles(G.fenceDrag.tx, G.fenceDrag.ty, tx, ty);
   if (G.buildSel) {
     const { w: gw, h: gh } = ghostSize(G.buildSel);
     G.buildGhost = { type: G.buildSel, tx, ty, w: gw, h: gh, ok: ghostOk(G.buildSel, tx, ty) };
@@ -969,7 +1112,8 @@ canvas.addEventListener('mousemove', e => {
   updateTooltip(e, w);
 });
 canvas.addEventListener('click', e => {
-  if (!G.started) return;
+  if (!G.started || G.interior) return;
+  if (G.suppressClick) { G.suppressClick = false; return; }
   const w = screenToWorld(e);
   if (G.demolish) {
     const d = G.demolishTile;
@@ -1009,7 +1153,10 @@ window.addEventListener('keydown', e => {
     G.mode = G.mode === 'walk' ? 'preview' : 'walk';
     toast(G.mode === 'preview' ? '🖱️ Preview mode: click anywhere to walk & interact.' : '🎮 Walk mode: WASD + E.');
     refreshHud(); }
-  else if (k === 'e' && !G.panel) { const n = findNear(); if (n) n.act(); }
+  else if (k === 'e' && !G.panel) {
+    if (G.interior) interiorInteract();
+    else { const n = findNear(); if (n) n.act(); }
+  }
   else if (k === 'b') toggleBuild();
   else if (k === 'r' && G.buildSel) {
     G.buildRot = !G.buildRot;
@@ -1147,7 +1294,7 @@ function frame(now) {
     for (const o of G.world.objects) o.shake = Math.max(0, o.shake - dt * 2.4);
     G.effects = G.effects.filter(e => (e.t -= dt) > 0);
     G.floaters = G.floaters.filter(f => { f.y -= dt * 34; return (f.t -= dt) > 0; });
-    const near = G.panel ? null : findNear();
+    const near = G.panel || G.interior ? null : findNear();
     G.near = near; G.nearLabel = near ? near.label : '';
     if (G.toastT > 0 && (G.toastT -= dt) <= 0) $('toast').classList.add('hidden');
     hudT -= dt;
@@ -1161,7 +1308,8 @@ function frame(now) {
     G.cam.y = MH * TILE / 2 + Math.cos(G.time * 0.05) * 240;
     G.night = 0; G.dusk = 0.35;
   }
-  drawWorld(ctx, G, canvas.width, canvas.height);
+  if (G.interior) drawInterior(ctx, G, canvas.width, canvas.height);
+  else drawWorld(ctx, G, canvas.width, canvas.height);
 }
 requestAnimationFrame(frame);
 
@@ -1209,6 +1357,12 @@ if (scene) {
       return b;
     };
     stageB('coop', 22, 27);
+    // A neat player-built fence enclosure with a gate around the pasture.
+    for (let x = 11; x <= 21; x++) {
+      stageB(x === 16 ? 'gate' : 'fence', x, 25);
+      stageB('fence', x, 19);
+    }
+    for (let y = 20; y <= 24; y++) { stageB('fence', 11, y); stageB('fence', 21, y); }
     const mill = stageB('mill', 22, 31);
     mill.queue.push({ out: 'flour', t: 6, total: 14 }); mill.done.push('sugar');
     stageB('barn', 11, 17, 0.45);                    // crew mid-build
@@ -1226,6 +1380,8 @@ if (scene) {
     hill:    { x: 33 * TILE, y: 11 * TILE, zoom: 1.05 },
     farm:    { x: 17.5 * TILE, y: 25.5 * TILE, zoom: 0.94 },
     village: { x: 33.6 * TILE, y: 34.2 * TILE, zoom: 1.08 },
+    orchard: { x: 30 * TILE, y: 12.5 * TILE, zoom: 1.05 },
+    fence:   { x: 16 * TILE, y: 22.5 * TILE, zoom: 0.92 },
     station: { x: 48.6 * TILE, y: 41 * TILE, zoom: 1.12 },
     island:  { x: 36 * TILE, y: 27 * TILE, zoom: 0.46 },
   }[scene] || { x: 16.5 * TILE, y: 28.5 * TILE, zoom: 1.18 };
@@ -1237,5 +1393,13 @@ if (scene) {
     G.merchant.name = 'Lady Vesper'; G.merchant.stayT = 72;
   }
   if (scene === 'village') { G.hour = 17.8; }
+  if (scene === 'interior' || scene === 'workshop') {
+    const b = scene === 'interior'
+      ? G.world.buildings.find(x => x.type === 'farmhouse')
+      : G.world.buildings.find(x => x.type === 'mill');
+    G.player.x = b.x + 60; G.player.y = b.y + 130;
+    enterBuilding(b);
+    G.interior.px = 300; G.interior.py = 592;
+  }
   refreshHotbar(); refreshHud(); updateQuestBox();
 }

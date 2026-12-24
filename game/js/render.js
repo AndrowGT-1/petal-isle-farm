@@ -18,7 +18,7 @@ export const SQUASH = 0.84;
 
 // Visual lift per terrain storey. Logical positions never change; things
 // on hills are simply drawn higher, with cliff faces where ground drops.
-export const ELEV = 13;
+export const ELEV = 10;
 export function elevAt(G, x, y) { return heightAt(G.world, x, y) * ELEV; }
 
 // ------------------------------------------------------------ sprite art
@@ -27,7 +27,7 @@ export function elevAt(G, x, y) { return heightAt(G.world, x, y) * ELEV; }
 // caller falls back to the code-drawn version for that frame.
 const SPRITE_NAMES = ['barn', 'farmhouse', 'windmill', 'lighthouse', 'clocktower',
   'bakery', 'dairy', 'textile', 'mill', 'warehouse', 'station', 'stall',
-  'tree', 'pine', 'sakura', 'apple', 'beehive', 'fence', 'lamp', 'barrel', 'hay',
+  'tree', 'pine', 'sakura', 'apple', 'peach', 'pear', 'beehive', 'fence', 'lamp', 'barrel', 'hay',
   'sunflower', 'lavender', 'mushroom', 'rock', 'stump', 'scarecrow', 'umbrella',
   'horse', 'cow', 'sheep', 'pig', 'chicken', 'duck', 'cat', 'dog', 'rabbit',
   'fox', 'deer', 'goat',
@@ -234,7 +234,10 @@ function drawAnimalRig(ctx, a, x, baseY, h, t, moving, flip) {
   return true;
 }
 
-const GRASS_TONES = ['#8fd07c', '#9ed98a', '#86c96f', '#a8e294', '#7fc465', '#95d982'];
+// Concept-art meadow: saturated spring green with warm sunlit patches and
+// cooler shaded hollows, blended in big soft drifts (see the ground cache
+// overlay) rather than per-tile checker tones.
+const GRASS_TONES = ['#7cc75e', '#8ad06a', '#74bd57', '#96d878', '#6fb653', '#84cb66'];
 const SAND_TONES = ['#f6e3b4', '#f2dfae', '#f9eac2'];
 const WATER_TONES = ['#63bce2', '#6abfe4', '#5eb6de', '#71c4e6'];
 
@@ -334,12 +337,17 @@ function drawTile(ctx, G, x, y, lod) {
     return;
   }
   if (isGrass(tile)) {
-    ctx.fillStyle = GRASS_TONES[Math.floor(hash(x >> 1, y >> 1) * 6) % 6];
+    // Large-scale tone fields (6-tile cells, smoothly overlapped) so the
+    // meadow drifts between sunlit and shaded greens like the concept art,
+    // with no visible tile grid at all.
+    ctx.fillStyle = GRASS_TONES[Math.floor(hash(x / 6 | 0, y / 6 | 0) * 6) % 6];
     ctx.fillRect(px - 1, py - 1, TILE + 2, TILE + 2);
-    // overlapping meadow patches in neighbouring tones — kills the checkerboard
-    ctx.globalAlpha = 0.62;
-    ctx.fillStyle = GRASS_TONES[Math.floor(s * 6) % 6];
-    blob(ctx, cx + (s - 0.5) * 22, cy + (hash(y, x) - 0.5) * 20, 29, 18, 0.22, s); ctx.fill();
+    ctx.globalAlpha = 0.5;
+    ctx.fillStyle = GRASS_TONES[Math.floor(hash((x + 3) / 6 | 0, (y + 2) / 6 | 0) * 6) % 6];
+    blob(ctx, cx + (s - 0.5) * 30, cy + (hash(y, x) - 0.5) * 26, 44, 30, 0.22, s); ctx.fill();
+    ctx.globalAlpha = 0.34;
+    ctx.fillStyle = s > 0.5 ? '#b5e78e' : '#5da34c';
+    blob(ctx, px + s * TILE, py + hash(y, x) * TILE, 30, 20, 0.3, s + 5); ctx.fill();
     ctx.globalAlpha = 1;
     if (lod) {
       ctx.fillStyle = 'rgba(255,255,220,.16)';
@@ -556,25 +564,25 @@ export function drawWorld(ctx, G, W, H) {
       const hs = tileHeight(G.world, x, y + 1);
       const px = x * TILE, py = y * TILE - h * ELEV;
       const drop = (h - hs) * ELEV;
-      if (drop > 3.5 && tileAtXY(G, x, y) !== T.WATER) {
+      if (drop > 7 && tileAtXY(G, x, y) !== T.WATER) {
+        // Only true cliff edges (waterfall, headland) show a rock face, and
+        // it is a wavy, grass-capped bank — ordinary slopes stay pure grass.
         const grad = cctx.createLinearGradient(0, py + TILE, 0, py + TILE + drop);
-        grad.addColorStop(0, '#a87f4e'); grad.addColorStop(0.35, '#8a6a42');
-        grad.addColorStop(1, '#6f5233');
+        grad.addColorStop(0, '#9a8a72'); grad.addColorStop(0.4, '#857257');
+        grad.addColorStop(1, '#6f5c44');
         cctx.fillStyle = grad;
-        cctx.fillRect(px - 1, py + TILE - 2, TILE + 2, drop + 2);
-        cctx.fillStyle = 'rgba(255,240,210,.35)';
-        cctx.fillRect(px - 1, py + TILE - 2, TILE + 2, 3);
-        cctx.strokeStyle = 'rgba(70,48,26,.45)'; cctx.lineWidth = 2;
-        for (let i = 1; i <= 2; i++) {
-          const ly = py + TILE + drop * i / 3;
-          cctx.beginPath(); cctx.moveTo(px + 2, ly);
-          cctx.quadraticCurveTo(px + TILE / 2, ly + 2.5, px + TILE - 2, ly); cctx.stroke();
-        }
-        // grass lip hanging over the edge
-        cctx.fillStyle = '#7fc465';
-        for (let i = 0; i < 4; i++) {
+        cctx.beginPath();
+        cctx.moveTo(px - 2, py + TILE - 3);
+        for (let i = 0; i <= 4; i++)
+          cctx.quadraticCurveTo(px + i * 10 + 5, py + TILE - 5 + hash(x + i, y) * 5,
+            px + (i + 1) * 10, py + TILE - 3);
+        cctx.lineTo(px + TILE + 2, py + TILE + drop + 2);
+        cctx.lineTo(px - 2, py + TILE + drop + 2);
+        cctx.closePath(); cctx.fill();
+        cctx.fillStyle = '#74bd57';
+        for (let i = 0; i < 5; i++) {
           cctx.beginPath();
-          cctx.ellipse(px + 6 + i * 10, py + TILE - 1, 6, 3.4, 0, 0, 6.29); cctx.fill();
+          cctx.ellipse(px + 4 + i * 9, py + TILE - 3, 6.5, 3.6, 0, 0, 6.29); cctx.fill();
         }
       }
       const shadeAmt = Math.max(-0.16, Math.min(0.20, (h - hs) * 0.10));
@@ -582,6 +590,34 @@ export function drawWorld(ctx, G, W, H) {
         cctx.fillStyle = shadeAmt > 0 ? `rgba(255,250,215,${shadeAmt})`
                                       : `rgba(40,70,40,${-shadeAmt})`;
         cctx.fillRect(px - 1, py - 1, TILE + 2, TILE + 2);
+      }
+    }
+    // Meadow dressing pass over the whole island: broad sunlit drifts,
+    // flower drifts and blade speckles spanning many tiles, so the grass
+    // has the concept art's hand-painted layers instead of a flat fill.
+    for (let i = 0; i < 900; i++) {
+      const gx = hash(i, 31) * MW * TILE, gy = hash(i, 47) * MH * TILE;
+      const tx = Math.floor(gx / TILE), ty = Math.floor(gy / TILE);
+      if (!isGrass(tileAtXY(G, tx, ty))) continue;
+      const lift = tileHeight(G.world, tx, ty) * ELEV;
+      cctx.globalAlpha = 0.10 + hash(i, 3) * 0.12;
+      cctx.fillStyle = i % 3 === 0 ? '#c4ef9a' : i % 3 === 1 ? '#5da34c' : '#8ad06a';
+      cctx.beginPath();
+      cctx.ellipse(gx, gy - lift, 46 + hash(i, 7) * 90, 26 + hash(i, 9) * 44,
+        hash(i, 11) * 3, 0, 6.29); cctx.fill();
+    }
+    cctx.globalAlpha = 1;
+    const driftCols = ['#f49ac1', '#ffffff', '#ffd76a', '#c9a7eb', '#ff9d76'];
+    for (let i = 0; i < 2600; i++) {
+      const gx = hash(i, 61) * MW * TILE, gy = hash(i, 71) * MH * TILE;
+      const tx = Math.floor(gx / TILE), ty = Math.floor(gy / TILE);
+      if (!isGrass(tileAtXY(G, tx, ty))) continue;
+      const lift = tileHeight(G.world, tx, ty) * ELEV;
+      if (i % 7 === 0) drawFlower(cctx, gx, gy - lift, 2.7, driftCols[i % 5]);
+      else {
+        cctx.fillStyle = i % 2 ? 'rgba(52,128,58,.4)' : 'rgba(190,240,150,.5)';
+        cctx.beginPath();
+        cctx.ellipse(gx, gy - lift, 2.4, 1.3, hash(i, 5) * 3, 0, 6.29); cctx.fill();
       }
     }
     G.time = savedTime;
@@ -767,19 +803,72 @@ const BUILDING_SPRITE = {
   coop: 'barn', jamshop: 'bakery', house: 'farmhouse',
 };
 
+// Player-built fence: segments auto-join to neighbours — posts at every
+// joint, two rails running to each connected side, corners and T-junctions
+// capped with a ball post. Gates hang open and are walk-through. Everything
+// sits on the tile grid, so an enclosure comes out ruler-straight.
+export function fenceAt(G, tx, ty) {
+  return G.world.buildings.find(b => (b.type === 'fence' || b.type === 'gate')
+    && b.tx === tx && b.ty === ty);
+}
+function drawFence(ctx, G, b) {
+  const cx = b.x + TILE / 2, base = b.y + TILE - 4;
+  const n = { l: fenceAt(G, b.tx - 1, b.ty), r: fenceAt(G, b.tx + 1, b.ty),
+              u: fenceAt(G, b.tx, b.ty - 1), d: fenceAt(G, b.tx, b.ty + 1) };
+  shadow(ctx, cx, base + 4, 19);
+  ctx.save(); ctx.translate(cx, base); ctx.scale(1, 1 / SQUASH);
+  const rail = (x0, y0, x1, y1) => {
+    ctx.strokeStyle = '#966f3e'; ctx.lineWidth = 7; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+    ctx.strokeStyle = '#c49a68'; ctx.lineWidth = 4.4;
+    ctx.beginPath(); ctx.moveTo(x0, y0 - 1.6); ctx.lineTo(x1, y1 - 1.6); ctx.stroke();
+  };
+  const post = (x, tall = 34) => {
+    ctx.fillStyle = '#8a6238'; rr(ctx, x - 4, -tall, 8, tall, 3.4); ctx.fill();
+    ctx.fillStyle = '#c49a68'; rr(ctx, x - 4, -tall, 3.4, tall, 1.7); ctx.fill();
+    ctx.fillStyle = '#a87f4e'; ctx.beginPath(); ctx.arc(x, -tall - 2, 5.4, 0, 6.29); ctx.fill();
+    ctx.fillStyle = '#e2c491'; ctx.beginPath(); ctx.arc(x - 1.6, -tall - 3.6, 2, 0, 6.29); ctx.fill();
+  };
+  if (b.type === 'gate') {
+    // Two gate posts and a little door swung open toward the viewer.
+    post(-TILE / 2 + 3, 38); post(TILE / 2 - 3, 38);
+    ctx.save(); ctx.translate(-TILE / 2 + 3, 0); ctx.rotate(-0.62);
+    for (let i = 0; i < 3; i++) { ctx.fillStyle = i % 2 ? '#b08954' : '#c49a68';
+      rr(ctx, 3 + i * 10, -30, 8.4, 30, 3); ctx.fill(); }
+    ctx.strokeStyle = '#8a6238'; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.moveTo(4, -24); ctx.lineTo(33, -7); ctx.stroke();
+    ctx.fillStyle = '#ffd76a'; ctx.beginPath(); ctx.arc(31, -16, 3, 0, 6.29); ctx.fill();
+    ctx.restore();
+    ctx.restore(); return;
+  }
+  // rails to each connected neighbour (half-tile each way, they meet)
+  if (n.l || (!n.r && !n.u && !n.d)) { rail(-TILE / 2, -26, 0, -26); rail(-TILE / 2, -13, 0, -13); }
+  if (n.r || (!n.l && !n.u && !n.d)) { rail(0, -26, TILE / 2, -26); rail(0, -13, TILE / 2, -13); }
+  if (n.u) { rail(0, -26, 0, -26 - TILE * 0.42); rail(0, -13, 0, -13 - TILE * 0.42); }
+  if (n.d) { rail(0, -26, 0, -26 + TILE * 0.42); rail(0, -13, 0, -13 + TILE * 0.42); }
+  // posts: centre joint always; end posts where a run terminates
+  post(0);
+  if (!n.l && (n.r || n.u || n.d)) post(-TILE / 2 + 2, 30);
+  if (!n.r && (n.l || n.u || n.d)) post(TILE / 2 - 2, 30);
+  ctx.restore();
+}
+
 // Buildings: painted sprite first; the code-drawn 3D box below is the
 // fallback while the image loads (and for the construction scaffold).
 function drawBuilding(ctx, G, b) {
   const st = buildingStyle(b.type);
   const w = (b.w || st.w) * TILE, h = (b.h || st.h) * TILE, x = b.x, y = b.y;
-  if (b.type === 'fence' || b.type === 'lamp' || b.type === 'flowerbed' || b.type === 'road') {
+  if (b.type === 'fence' || b.type === 'gate') { drawFence(ctx, G, b); return; }
+  if (b.type === 'lamp' || b.type === 'flowerbed' || b.type === 'road') {
     drawObject(ctx, G, { kind: b.type === 'road' ? 'flowers' : b.type, x: x + TILE / 2, y: y + TILE / 2, tx: b.tx, ty: b.ty, shake: 0 });
     return;
   }
   const spriteName = BUILDING_SPRITE[b.type];
   if (b.buildT <= 0 && spriteName && spriteReady(spriteName)) {
     const base = y + h - 2;
-    const sw = w * (b.type === 'coop' ? 1.02 : 1.22);
+    // Building-to-person scale: a 72px person stands under a ~88px door
+    // (door ≈ 1.2× person height) and the whole house towers over them.
+    const sw = w * (b.type === 'coop' ? 1.28 : 1.5);
     const img = SPRITES[spriteName];
     const sh = sw * img.naturalHeight / img.naturalWidth;
     shadow(ctx, x + w / 2 + 8, base + 6, w * 0.56);
@@ -805,6 +894,10 @@ function drawBuilding(ctx, G, b) {
     ctx.fillStyle = '#a87f4e'; rr(ctx, x + w / 2 - tw / 2, base + 8, tw, 21, 8); ctx.fill();
     ctx.fillStyle = '#fff3df'; rr(ctx, x + w / 2 - tw / 2 + 2.5, base + 10.5, tw - 5, 16, 6); ctx.fill();
     ctx.fillStyle = '#6b4a2b'; ctx.fillText(label, x + w / 2, base + 23);
+    // Stepping-stone path to the door — every house can be entered (E).
+    ctx.fillStyle = 'rgba(216,201,168,.95)';
+    for (let i = 0; i < 3; i++) { ctx.beginPath();
+      ctx.ellipse(x + w / 2 + (i % 2 ? 5 : -5), base + 34 + i * 13, 13 - i * 2, 5.5, 0, 0, 6.29); ctx.fill(); }
     return;
   }
   const base = y + h - 4;
@@ -980,27 +1073,34 @@ export function progressBar(ctx, x, y, w, frac, color, icon) {
 // Waterfall / hot spring / pier / well / bush / bamboo / flowers / tuft /
 // crate / pumpkins / trough / signpost stay code-drawn (animated water,
 // steam and boats read better in code than as a still sprite).
+// One shared tree scale: every broadleaf/fruit tree stands 150px (about
+// twice a person), pines a little taller, sakura a touch lower — with only
+// a ±5% per-tree natural variation, never a jumble of sizes.
 const OBJECT_SPRITE = {
-  tree: ['tree', 124], pine: ['pine', 136], sakura: ['sakura', 116], apple: ['apple', 120],
-  windmill: ['windmill', 196], lighthouse: ['lighthouse', 208], clocktower: ['clocktower', 218],
+  tree: ['tree', 150], pine: ['pine', 170], sakura: ['sakura', 146],
+  apple: ['apple', 150], peach: ['peach', 150], pear: ['pear', 150],
+  windmill: ['windmill', 210], lighthouse: ['lighthouse', 222], clocktower: ['clocktower', 232],
   stall: ['stall', 132, 'w'], beehive: ['beehive', 58], fence: ['fence', 54, 'w'],
   lamp: ['lamp', 76], barrel: ['barrel', 46], hay: ['hay', 60, 'w'],
   sunflower: ['sunflower', 68], lavender: ['lavender', 58, 'w'], mushroom: ['mushroom', 50],
   rock: ['rock', 58, 'w'], stump: ['stump', 52, 'w'], scarecrow: ['scarecrow', 84],
   umbrella: ['umbrella', 78, 'w'],
 };
-const SWAY_KINDS = ['tree', 'pine', 'sakura', 'apple', 'sunflower', 'lavender'];
+const SWAY_KINDS = ['tree', 'pine', 'sakura', 'apple', 'peach', 'pear', 'sunflower', 'lavender'];
+const TREE_KINDS = ['tree', 'pine', 'sakura', 'apple', 'peach', 'pear'];
 
 function drawObject(ctx, G, o) {
   const { x, y } = o, t = G.time, sway = Math.sin(t * 1.8 + x * 0.03) * 2.4;
   const shake = o.shake > 0 ? Math.sin(t * 40) * 3.5 * o.shake : 0;
-  const big = ['pine', 'tree', 'sakura', 'apple', 'windmill', 'lighthouse', 'waterfall', 'clocktower'].includes(o.kind);
-  shadow(ctx, x, y + 8, big ? 36 : 19);
+  const big = [...TREE_KINDS, 'windmill', 'lighthouse', 'waterfall', 'clocktower'].includes(o.kind);
+  shadow(ctx, x, y + 8, big ? 42 : 19);
   const sp = OBJECT_SPRITE[o.kind];
   if (sp && spriteReady(sp[0])) {
     const rot = SWAY_KINDS.includes(o.kind) ? Math.sin(t * 1.6 + x * 0.04) * 0.018 : 0;
-    if (sp[2] === 'w') drawSpriteW(ctx, sp[0], x + shake, y + 12, sp[1], { rot });
-    else drawSpriteH(ctx, sp[0], x + shake, y + 12, sp[1], { rot });
+    // ±5% natural variation for trees, identical scale otherwise
+    const vary = TREE_KINDS.includes(o.kind) ? 0.95 + hash(o.tx, o.ty) * 0.1 : 1;
+    if (sp[2] === 'w') drawSpriteW(ctx, sp[0], x + shake, y + 12, sp[1] * vary, { rot });
+    else drawSpriteH(ctx, sp[0], x + shake, y + 12, sp[1] * vary, { rot });
     // living overlays the still sprite cannot do itself
     if (o.kind === 'lamp' && G.night > 0.12) {
       const grad = ctx.createRadialGradient(x, y - 62, 3, x, y - 62, 78);
@@ -1580,8 +1680,8 @@ const ANIMAL_STYLE = {
 // left). Sized against the 86px-tall person so relative scale reads true:
 // hens/ducks/rabbits are knee-high, cats/dogs mid, sheep/pigs/goats waist
 // to chest, deer/cows/horses the biggest things on the island.
-const ANIMAL_SPRITE_H = { horse: 90, cow: 78, sheep: 60, pig: 56, chicken: 34,
-  duck: 36, cat: 40, dog: 48, goat: 62, rabbit: 32, fox: 46, deer: 76 };
+const ANIMAL_SPRITE_H = { horse: 76, cow: 66, sheep: 50, pig: 47, chicken: 29,
+  duck: 30, cat: 34, dog: 40, goat: 52, rabbit: 27, fox: 39, deer: 64 };
 
 export function drawAnimal(ctx, G, a) {
   const st = ANIMAL_STYLE[a.kind], s = st.size, t = G.time;
@@ -1671,9 +1771,10 @@ export function drawPerson(ctx, x, y, color, icon, t, moving, name, sprite, flip
   const bob = moving ? Math.abs(Math.sin(t * 10)) * 4.4 : Math.sin(t * 2.2) * 1;
   shadow(ctx, x, y + 15, 18);
   if (sprite && spriteReady(sprite)) {
-    // 86px adult: head clears a cottage door, animals scale against this.
+    // 72px adult: cottage doors (~88px) clear the head by ~1.2×, houses
+    // and trees tower properly, animals scale against this.
     // Skeletal rig: legs stride, arms counter-swing, work poses chop/pour.
-    const h = sprite === 'kid' ? 66 : 86;
+    const h = sprite === 'kid' ? 56 : 72;
     drawPersonRig(ctx, sprite, x, y + 15 - bob, h, t, moving, !!flip, action);
     if (action && action !== 'idle' && action !== 'walk')
       drawTool(ctx, x, y + 15 - bob, h, action, t, !!flip);
@@ -1818,6 +1919,21 @@ function drawMerchant(ctx, G) {
 
 function drawGhost(ctx, G) {
   const g = G.buildGhost, st = buildingStyle(g.type);
+  if (G.fenceLine && G.fenceLine.length) {
+    // Dragging a fence: preview the whole run, green where it can go.
+    for (const seg of G.fenceLine) {
+      ctx.fillStyle = seg.ok ? 'rgba(110,220,120,.45)' : 'rgba(235,90,90,.5)';
+      rr(ctx, seg.tx * TILE + 3, seg.ty * TILE + 3, TILE - 6, TILE - 6, 7); ctx.fill();
+    }
+    const mid = G.fenceLine[Math.floor(G.fenceLine.length / 2)];
+    ctx.font = 'bold 15px Trebuchet MS, sans-serif'; ctx.textAlign = 'center';
+    const label = `🚧 Fence ×${G.fenceLine.length} — release to build (${G.fenceLine.length * 4} 🪙, ${G.fenceLine.length} 🪵)`;
+    const tw = ctx.measureText(label).width + 24;
+    ctx.fillStyle = 'rgba(80,55,30,.92)';
+    rr(ctx, mid.tx * TILE + 20 - tw / 2, mid.ty * TILE - 40, tw, 27, 13); ctx.fill();
+    ctx.fillStyle = '#fff7e8'; ctx.fillText(label, mid.tx * TILE + 20, mid.ty * TILE - 22);
+    return;
+  }
   const w = (g.w || st.w) * TILE, h = (g.h || st.h) * TILE;
   ctx.fillStyle = g.ok ? 'rgba(110,220,120,.4)' : 'rgba(235,90,90,.45)';
   rr(ctx, g.tx * TILE, g.ty * TILE, w, h, 8); ctx.fill();
@@ -1936,6 +2052,93 @@ function drawAtmosphere(ctx, G, W, H) {
     ctx.stroke();
     ctx.fillStyle = 'rgba(90,110,150,.16)'; ctx.fillRect(0, 0, W, H);
   }
+}
+
+// ------------------------------------------------------------ interiors
+// Every house opens: walk to the door, press E, and you are inside a
+// painted room (home / workshop art) with furniture collision, the same
+// skeletal character, and interact points — the machine crafts, the bed
+// sleeps & saves, shelves show stock. Walk to the door mat to leave.
+// Interior logical space is 1280×720, matching the canvas.
+const INTERIOR_IMG = {};
+for (const name of ['interior-home', 'interior-workshop']) {
+  const img = new Image(); img.src = 'assets/' + name + '.jpg';
+  INTERIOR_IMG[name] = img;
+}
+export const INTERIOR = {
+  // walkable floor + furniture collision rects [x,y,w,h] + interact spots
+  floor: { x: 70, y: 330, w: 1140, h: 340 },
+  door: { x: 640, y: 668 },
+  home: {
+    img: 'interior-home',
+    solid: [[10, 300, 400, 190], [470, 400, 340, 150], [880, 330, 390, 190],
+            [600, 250, 180, 130]],
+    spots: [
+      { id: 'bed', x: 210, y: 510, icon: '🛏️', label: 'E — Sleep & save' },
+      { id: 'table', x: 640, y: 575, icon: '🍰', label: 'E — Sit & snack (+5 🪙 luck)' },
+      { id: 'fire', x: 1060, y: 535, icon: '🔥', label: 'E — Warm by the fire' },
+    ],
+  },
+  workshop: {
+    img: 'interior-workshop',
+    solid: [[60, 330, 620, 170], [900, 300, 360, 220], [980, 520, 290, 130]],
+    spots: [
+      { id: 'machine', x: 370, y: 525, icon: '⚙️', label: 'E — Use the machine' },
+      { id: 'shelves', x: 1050, y: 545, icon: '📦', label: 'E — Check stock & goods' },
+    ],
+  },
+};
+export function interiorKind(type) {
+  return ['farmhouse', 'house'].includes(type) ? 'home' : 'workshop';
+}
+export function drawInterior(ctx, G, W, H) {
+  const room = G.interior, def = INTERIOR[room.kind];
+  const img = INTERIOR_IMG[def.img];
+  ctx.fillStyle = '#3a2a1c'; ctx.fillRect(0, 0, W, H);
+  if (img && img.complete && img.naturalWidth) {
+    // cover-fit the painted room, gently breathing with a warm light wash
+    const s = Math.max(W / img.naturalWidth, H / img.naturalHeight);
+    const dw = img.naturalWidth * s, dh = img.naturalHeight * s;
+    ctx.drawImage(img, (W - dw) / 2, (H - dh) / 2, dw, dh);
+  } else {
+    ctx.fillStyle = '#e8d3ae'; ctx.fillRect(0, 0, W, 330);
+    ctx.fillStyle = '#b08954'; ctx.fillRect(0, 330, W, H - 330);
+  }
+  const warm = ctx.createRadialGradient(W / 2, H * 0.32, 80, W / 2, H * 0.4, H);
+  warm.addColorStop(0, 'rgba(255,226,160,.16)'); warm.addColorStop(1, 'rgba(70,40,16,.28)');
+  ctx.fillStyle = warm; ctx.fillRect(0, 0, W, H);
+  if (G.night > 0.05) { ctx.fillStyle = `rgba(40,36,80,${G.night * 0.22})`; ctx.fillRect(0, 0, W, H); }
+  // interact spot markers bob over the furniture they belong to
+  for (const spot of def.spots) {
+    const near = Math.hypot(room.px - spot.x, room.py - spot.y) < 120;
+    ctx.font = '26px serif'; ctx.textAlign = 'center';
+    ctx.globalAlpha = near ? 1 : 0.75;
+    ctx.fillText(spot.icon, spot.x, spot.y - 96 - Math.abs(Math.sin(G.time * 3)) * 7);
+    ctx.globalAlpha = 1;
+    if (near) {
+      ctx.font = 'bold 15px Trebuchet MS, sans-serif';
+      const tw = ctx.measureText(spot.label).width + 22;
+      ctx.fillStyle = 'rgba(80,55,30,.92)'; rr(ctx, spot.x - tw / 2, spot.y - 132, tw, 26, 13); ctx.fill();
+      ctx.fillStyle = '#fff7e8'; ctx.fillText(spot.label, spot.x, spot.y - 114);
+    }
+  }
+  // door mat at the bottom centre — walk onto it (or press E) to leave
+  ctx.fillStyle = '#a8574a'; rr(ctx, INTERIOR.door.x - 62, INTERIOR.door.y - 8, 124, 40, 10); ctx.fill();
+  ctx.strokeStyle = '#e8c9a0'; ctx.lineWidth = 3; rr(ctx, INTERIOR.door.x - 54, INTERIOR.door.y - 2, 108, 28, 8); ctx.stroke();
+  ctx.font = 'bold 15px Trebuchet MS, sans-serif'; ctx.textAlign = 'center';
+  ctx.fillStyle = '#fff7e8'; ctx.fillText('🚪 Leave', INTERIOR.door.x, INTERIOR.door.y + 18);
+  // the hero, same skeletal rig, sized to the room's furniture
+  const flip = Math.cos(G.player.dir) < 0;
+  drawPerson(ctx, room.px, room.py, '#e57ba0', null, G.time, room.moving,
+    null, 'player', flip, room.moving ? 'walk' : 'idle');
+  // room title plaque
+  const st = buildingStyle(room.building.type);
+  ctx.font = 'bold 19px Trebuchet MS, sans-serif';
+  const title = `${st.icon} ${st.name} — inside`;
+  const tw = ctx.measureText(title).width + 34;
+  ctx.fillStyle = 'rgba(255,250,238,.94)'; rr(ctx, W / 2 - tw / 2, 16, tw, 36, 18); ctx.fill();
+  ctx.fillStyle = '#6b4a2b'; ctx.fillText(title, W / 2, 40);
+  drawEffects(ctx, G);
 }
 
 export function drawMinimap(ctx, G) {

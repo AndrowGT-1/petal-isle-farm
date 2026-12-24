@@ -67,9 +67,15 @@ export function buildWorld() {
   // Density is deliberate: the reference island is lush and busy everywhere,
   // so trees, flower clumps and farm clutter fill most of the grass.
   for (let i = 0; i < 80; i++) { const x = 5 + Math.floor(rnd() * 18), y = 5 + Math.floor(rnd() * 16); if (free(x, y)) addObj('pine', x, y); }
-  for (let i = 0; i < 30; i++) { const x = 23 + Math.floor(rnd() * 14), y = 7 + Math.floor(rnd() * 8); if (free(x, y)) addObj(pick(['apple', 'apple', 'sakura']), x, y); }
+  // Orchard rows: fruit trees planted in a loose grid at one shared scale
+  // (apple / peach / pear), so the grove reads tended, not scattered.
+  for (let gy = 0; gy < 3; gy++) for (let gx = 0; gx < 4; gx++) {
+    const x = 24 + gx * 4, y = 6 + gy * 4;
+    if (free(x, y)) addObj(['apple', 'peach', 'pear', 'apple'][(gx + gy) % 4], x, y);
+  }
+  for (let i = 0; i < 6; i++) { const x = 23 + Math.floor(rnd() * 14), y = 7 + Math.floor(rnd() * 8); if (free(x, y)) addObj(pick(['sakura', 'sakura', 'apple']), x, y); }
   for (let i = 0; i < 230; i++) { const x = 5 + Math.floor(rnd() * 62), y = 5 + Math.floor(rnd() * 44);
-    if (free(x, y)) addObj(pick(['tree', 'tree', 'tree', 'sakura', 'apple', 'rock', 'bush', 'bush', 'mushroom']), x, y); }
+    if (free(x, y)) addObj(pick(['tree', 'tree', 'sakura', 'rock', 'bush', 'bush', 'bush', 'mushroom', 'tuft']), x, y); }
   for (let i = 0; i < 9; i++) { const x = 38 + Math.floor(rnd() * 16), y = 17 + Math.floor(rnd() * 11); if (free(x, y)) addObj('beehive', x, y); }
   // Ground clutter: flower clumps, lavender, sunflowers, barrels, hay, crates,
   // lamps, stumps and signs — pure decoration, walk-through, no interaction.
@@ -88,8 +94,8 @@ export function buildWorld() {
     if (free(x, y)) addObj(pick(['bamboo', 'bamboo', 'sakura']), x, y); }
   for (let i = 0; i < 12; i++) { const x = 16 + Math.floor(rnd() * 16), y = 42 + Math.floor(rnd() * 6);
     if (free(x, y)) addObj(pick(['sakura', 'tree', 'sunflower']), x, y); }
-  // Pasture fence line so the animals read as a farm, not a lawn.
-  for (let x = 9; x <= 23; x++) { if (free(x, 19)) addObj('fence', x, 19); if (free(x, 25)) addObj('fence', x, 25); }
+  // No prebuilt fences: fencing is the player's own craft (build menu,
+  // drag a line and it joins up into a neat enclosure with gates).
   // Landmark props.
   addObj('windmill', 35, 7); addObj('lighthouse', 63, 12); addObj('waterfall', 57, 4);
   addObj('hotspring', 46, 11); addObj('pier', 24, 48); addObj('well', 35, 31);
@@ -160,25 +166,47 @@ export function buildWorld() {
       if (d < 1) heights[y * MW + x] += h * (Math.cos(d * Math.PI) * 0.5 + 0.5);
     }
   };
-  hill(13, 11, 10, 1.7);    // pine forest hill
-  hill(35, 7, 8, 1.9);      // windmill hill
-  hill(63, 12, 8, 2.4);     // lighthouse headland
-  hill(57, 4, 7, 2.2);      // waterfall cliffs
-  hill(46, 13, 7, 1.1);     // hot spring terrace
-  hill(29, 10, 9, 0.9);     // orchard slope
-  hill(20, 20, 8, 0.55);    // gentle pasture rise
-  hill(58, 26, 9, 0.8);     // east meadow rise
+  hill(13, 11, 13, 1.55);   // pine forest hill — broad and rolling
+  hill(35, 7, 11, 1.7);     // windmill hill
+  hill(63, 12, 10, 2.1);    // lighthouse headland
+  hill(57, 4, 9, 2.0);      // waterfall cliffs
+  hill(46, 13, 9, 0.95);    // hot spring terrace
+  hill(29, 10, 11, 0.75);   // orchard slope
+  hill(20, 20, 10, 0.45);   // gentle pasture rise
+  hill(58, 26, 11, 0.65);   // east meadow rise
+  hill(24, 40, 12, 0.35);   // soft southern swell toward the beach
+  // Smooth the heightfield hard: neighbouring tiles differ by a whisper,
+  // so slopes render as continuous grassy banks, never stair steps.
+  for (let pass = 0; pass < 7; pass++) {
+    const src = Float32Array.from(heights);
+    for (let y = 0; y < MH; y++) for (let x = 0; x < MW; x++) {
+      let sum = 0, n = 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const nx = x + dx, ny = y + dy;
+        if (nx < 0 || ny < 0 || nx >= MW || ny >= MH) continue;
+        sum += src[ny * MW + nx]; n++;
+      }
+      heights[y * MW + x] = src[y * MW + x] * 0.45 + (sum / n) * 0.55;
+    }
+  }
+  // Built-up terraces ease down to level with a soft rim (no hard shelf),
+  // roads keep most of the slope they cross so they flow over the hills,
+  // and the shore shelves gently into the sea.
+  const terrace = (x, y, x0, x1, y0, y1) => {
+    const dx = Math.max(x0 - x, 0, x - x1), dy = Math.max(y0 - y, 0, y - y1);
+    const d = Math.hypot(dx, dy);
+    return d >= 5 ? 1 : 0.08 + 0.92 * (d / 5) * (d / 5);
+  };
   for (let y = 0; y < MH; y++) for (let x = 0; x < MW; x++) {
     const t = at(x, y), i = y * MW + x;
-    if (t === T.WATER) heights[i] = -0.85;
-    else if (t === T.SAND) heights[i] = Math.min(heights[i], -0.3);
-    else if ([T.ROAD, T.PLAZA, T.SOIL, T.SOIL_WET, T.SALT, T.BRIDGE, T.STONE_ROAD].includes(t))
-      heights[i] = 0;
-    // keep the built-up terraces level even where a hill overlaps
-    if ((x >= 7 && x <= 27 && y >= 22 && y <= 34) ||   // farm
-        (x >= 28 && x <= 42 && y >= 25 && y <= 38) ||  // village
-        (x >= 43 && x <= 60 && y >= 29 && y <= 41))    // station
-      heights[i] = Math.min(heights[i], 0.12);
+    if (t === T.WATER) heights[i] = -0.7;
+    else if (t === T.SAND) heights[i] = Math.min(heights[i], -0.22);
+    else if ([T.PLAZA, T.SOIL, T.SOIL_WET, T.SALT].includes(t)) heights[i] *= 0.25;
+    else if ([T.ROAD, T.BRIDGE, T.STONE_ROAD].includes(t)) heights[i] *= 0.8;
+    heights[i] *= Math.min(
+      terrace(x, y, 7, 27, 22, 34),    // farm
+      terrace(x, y, 28, 42, 25, 38),   // village
+      terrace(x, y, 43, 60, 29, 41));  // station
   }
 
   return { tiles, heights, objects, buildings, animals, npcs, landmarks };
