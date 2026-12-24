@@ -9,12 +9,17 @@
 // never shows a blank if an image is still loading. Ground, water, crops,
 // waterfall, hot spring and pier stay code-drawn with layered texture.
 
-import { TILE, MW, MH, T } from './world.js';
+import { TILE, MW, MH, T, heightAt, tileHeight } from './world.js';
 import { BUILDINGS, CROPS, ITEMS } from './data.js';
 
 // Vertical squash that fakes the oblique camera. main.js screenToWorld uses
 // the same factor so mouse picking stays aligned with what is drawn.
 export const SQUASH = 0.84;
+
+// Visual lift per terrain storey. Logical positions never change; things
+// on hills are simply drawn higher, with cliff faces where ground drops.
+export const ELEV = 13;
+export function elevAt(G, x, y) { return heightAt(G.world, x, y) * ELEV; }
 
 // ------------------------------------------------------------ sprite art
 // Local PNG sprites (relative paths, so file:// works offline). Loading is
@@ -62,6 +67,172 @@ function drawSpriteH(ctx, name, cx, baseY, h, opts = {}) {
 }
 // Sprite height in world units (for labels/bubbles above a sprite).
 function spriteTopY(name, baseY, h) { return baseY - h / SQUASH; }
+
+// ------------------------------------------------------------ skeletal rig
+// Layered-part animation: each painted sprite is sliced into body parts
+// (head / torso / arms / legs for people; head / body / tail / four legs /
+// wing for animals) and every part rotates around its own joint, driven by
+// walk/work/idle poses. No whole-sprite rocking: legs stride, arms swing
+// against them, heads nod and graze, tails wag, wings flap.
+// Part = [x0, y0, x1, y1, jointX, jointY] in normalised sprite coords.
+function drawSpritePart(ctx, name, cx, baseY, totalH, part, angle, flip) {
+  const img = SPRITES[name];
+  const scale = totalH / img.naturalHeight;
+  const [x0, y0, x1, y1, jx, jy] = part;
+  ctx.save();
+  ctx.translate(cx, baseY);
+  ctx.scale(flip ? -1 : 1, 1 / SQUASH);
+  ctx.translate((jx - 0.5) * img.naturalWidth * scale, -(1 - jy) * totalH);
+  if (angle) ctx.rotate(angle);
+  ctx.drawImage(img,
+    x0 * img.naturalWidth, y0 * img.naturalHeight,
+    (x1 - x0) * img.naturalWidth, (y1 - y0) * img.naturalHeight,
+    -(jx - x0) * img.naturalWidth * scale, -(jy - y0) * totalH,
+    (x1 - x0) * img.naturalWidth * scale, (y1 - y0) * totalH);
+  ctx.restore();
+}
+const PERSON_PARTS = {
+  legL:  [0.27, 0.58, 0.53, 1.00, 0.40, 0.63],
+  legR:  [0.47, 0.58, 0.73, 1.00, 0.60, 0.63],
+  armL:  [0.00, 0.32, 0.27, 0.71, 0.20, 0.37],
+  armR:  [0.73, 0.32, 1.00, 0.71, 0.80, 0.37],
+  torso: [0.13, 0.29, 0.87, 0.71, 0.50, 0.67],
+  head:  [0.11, 0.00, 0.89, 0.43, 0.50, 0.39],
+};
+// Pose angles for a person. action: idle | walk | work | hammer | water | fish
+function personPose(action, t, moving) {
+  const ph = t * 10;
+  if (moving || action === 'walk') {
+    const s = Math.sin(ph);
+    return { legL: s * 0.58, legR: -s * 0.58, armL: -s * 0.48, armR: s * 0.48,
+      torso: 0.05 + Math.sin(ph * 2) * 0.02, head: -0.04 + Math.sin(ph * 2 + 1) * 0.03 };
+  }
+  if (action === 'work' || action === 'hammer') {
+    const chop = Math.pow(Math.sin(t * 6.4) * 0.5 + 0.5, 1.4);  // raise… strike!
+    const arm = -1.65 + chop * 1.25;
+    return { legL: 0.16, legR: -0.14, armL: arm + 0.18, armR: arm,
+      torso: 0.10 + chop * 0.14, head: 0.06 + chop * 0.08 };
+  }
+  if (action === 'water') {
+    const sway = Math.sin(t * 2.6) * 0.16;
+    return { legL: 0.10, legR: -0.10, armL: -0.85 + sway, armR: -0.95 + sway,
+      torso: 0.13, head: 0.10 };
+  }
+  if (action === 'fish') {
+    const cast = Math.sin(t * 2.2);
+    return { legL: 0.12, legR: -0.12, armL: -0.55 + cast * 0.14, armR: -0.75 + cast * 0.22,
+      torso: 0.06 + cast * 0.04, head: 0.05 };
+  }
+  // idle: breathing torso, gentle arm sway, head looking around
+  return { legL: 0.02, legR: -0.02,
+    armL: Math.sin(t * 1.9) * 0.07, armR: Math.sin(t * 1.9 + 0.6) * 0.07,
+    torso: Math.sin(t * 1.9) * 0.016, head: Math.sin(t * 0.65) * 0.055 };
+}
+function drawPersonRig(ctx, sprite, x, baseY, h, t, moving, flip, action) {
+  if (!spriteReady(sprite)) return false;
+  const pose = personPose(action || (moving ? 'walk' : 'idle'), t, moving);
+  const P = PERSON_PARTS;
+  drawSpritePart(ctx, sprite, x, baseY, h, P.armL, pose.armL, flip);
+  drawSpritePart(ctx, sprite, x, baseY, h, P.legL, pose.legL, flip);
+  drawSpritePart(ctx, sprite, x, baseY, h, P.legR, pose.legR, flip);
+  drawSpritePart(ctx, sprite, x, baseY, h, P.torso, pose.torso, flip);
+  drawSpritePart(ctx, sprite, x, baseY, h, P.head, pose.head + pose.torso * 0.5, flip);
+  drawSpritePart(ctx, sprite, x, baseY, h, P.armR, pose.armR, flip);
+  return true;
+}
+// Simple held tools so work actions read clearly.
+function drawTool(ctx, x, baseY, h, action, t, flip) {
+  const dir = flip ? -1 : 1;
+  const handX = x + dir * h * 0.30, handY = baseY - h * 0.52 / SQUASH;
+  ctx.save();
+  ctx.strokeStyle = '#8a5a38'; ctx.lineCap = 'round';
+  if (action === 'work' || action === 'hammer') {
+    const chop = Math.pow(Math.sin(t * 6.4) * 0.5 + 0.5, 1.4);
+    const a = (-0.5 + chop * 1.15) * dir;
+    const tipX = handX + Math.sin(a) * h * 0.52, tipY = handY - Math.cos(a) * h * 0.52 + chop * h * 0.30;
+    ctx.lineWidth = 5;
+    ctx.beginPath(); ctx.moveTo(handX, handY); ctx.lineTo(tipX, tipY); ctx.stroke();
+    ctx.strokeStyle = '#9aa5ad'; ctx.lineWidth = 6;
+    ctx.beginPath(); ctx.moveTo(tipX - dir * 9, tipY - 3); ctx.lineTo(tipX + dir * 10, tipY + 4); ctx.stroke();
+  } else if (action === 'water') {
+    ctx.font = `${Math.round(h * 0.30)}px serif`; ctx.textAlign = 'center';
+    ctx.save(); ctx.translate(handX + dir * 12, handY + 8);
+    ctx.rotate(dir * (0.5 + Math.sin(t * 2.6) * 0.14));
+    ctx.fillText('🪣', 0, 0); ctx.restore();
+  } else if (action === 'fish') {
+    const cast = Math.sin(t * 2.2);
+    const tipX = handX + dir * h * 0.78, tipY = handY - h * (0.62 + cast * 0.10);
+    ctx.lineWidth = 3.4;
+    ctx.beginPath(); ctx.moveTo(handX, handY);
+    ctx.quadraticCurveTo(handX + dir * h * 0.4, handY - h * 0.55, tipX, tipY); ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,255,255,.85)'; ctx.lineWidth = 1.4;
+    ctx.beginPath(); ctx.moveTo(tipX, tipY);
+    ctx.quadraticCurveTo(tipX + dir * 16, tipY + h * 0.4, tipX + dir * 30, handY + h * 0.42); ctx.stroke();
+    ctx.font = '13px serif'; ctx.textAlign = 'center';
+    ctx.fillText('🔴', tipX + dir * 30, handY + h * 0.42);
+  }
+  ctx.restore();
+}
+const ANIMAL_PARTS = {
+  tail:  [0.00, 0.06, 0.32, 0.54, 0.27, 0.30],
+  legBL: [0.13, 0.56, 0.31, 1.00, 0.22, 0.61],
+  legBR: [0.27, 0.56, 0.45, 1.00, 0.36, 0.61],
+  legFL: [0.55, 0.56, 0.73, 1.00, 0.64, 0.61],
+  legFR: [0.69, 0.56, 0.87, 1.00, 0.78, 0.61],
+  body:  [0.09, 0.16, 0.84, 0.74, 0.46, 0.68],
+  wing:  [0.27, 0.24, 0.68, 0.70, 0.35, 0.33],
+  head:  [0.57, 0.00, 1.00, 0.60, 0.67, 0.49],
+};
+const BIRD_PARTS = {
+  tail:  [0.00, 0.00, 0.38, 0.48, 0.32, 0.34],
+  legBL: [0.36, 0.66, 0.52, 1.00, 0.44, 0.70],
+  legBR: [0.50, 0.66, 0.66, 1.00, 0.58, 0.70],
+  legFL: [0.36, 0.66, 0.52, 1.00, 0.44, 0.70],
+  legFR: [0.50, 0.66, 0.66, 1.00, 0.58, 0.70],
+  body:  [0.12, 0.20, 0.86, 0.78, 0.49, 0.72],
+  wing:  [0.24, 0.28, 0.70, 0.74, 0.32, 0.38],
+  head:  [0.54, 0.00, 1.00, 0.54, 0.65, 0.46],
+};
+// Pose angles for an animal by state: walk strides diagonal leg pairs,
+// graze drops the head, birds peck and flap, tails always wag.
+function animalPose(a, t, moving) {
+  const bird = a.kind === 'chicken' || a.kind === 'duck';
+  const ph = t * (bird ? 13 : 9) + a.x * 0.05;
+  const wag = Math.sin(t * 6 + a.y * 0.05) * (a.kind === 'dog' || a.kind === 'cat' ? 0.42 : 0.26);
+  if (moving) {
+    const s = Math.sin(ph);
+    return { legBL: s * 0.52, legFR: s * 0.52, legBR: -s * 0.52, legFL: -s * 0.52,
+      body: Math.sin(ph * 2) * 0.025, head: Math.sin(ph * 2 + 0.8) * 0.07,
+      tail: wag, wing: bird ? Math.abs(Math.sin(ph)) * 0.35 : 0 };
+  }
+  if (a.state === 'graze') {
+    return { legBL: 0.04, legBR: -0.04, legFL: -0.04, legFR: 0.04,
+      body: 0.03, head: bird ? Math.pow(Math.max(0, Math.sin(t * 3.4 + a.x)), 2) * 0.85 : 0.62,
+      tail: wag * 0.7, wing: 0 };
+  }
+  // idle: breathing, ear/head twitches, occasional wing stretch for birds
+  const stretch = bird && Math.sin(t * 0.9 + a.x * 0.1) > 0.93 ? 0.8 : 0;
+  return { legBL: 0.02, legBR: -0.02, legFL: -0.02, legFR: 0.02,
+    body: Math.sin(t * 2.1 + a.x * 0.05) * 0.014,
+    head: bird ? Math.pow(Math.max(0, Math.sin(t * 2.7 + a.x * 0.2)), 3) * 0.7
+               : Math.sin(t * 0.8 + a.y * 0.05) * 0.06,
+    tail: wag, wing: stretch };
+}
+function drawAnimalRig(ctx, a, x, baseY, h, t, moving, flip) {
+  if (!spriteReady(a.kind)) return false;
+  const bird = a.kind === 'chicken' || a.kind === 'duck';
+  const P = bird ? BIRD_PARTS : ANIMAL_PARTS;
+  const pose = animalPose(a, t, moving);
+  drawSpritePart(ctx, a.kind, x, baseY, h, P.tail, pose.tail, flip);
+  drawSpritePart(ctx, a.kind, x, baseY, h, P.legBL, pose.legBL, flip);
+  drawSpritePart(ctx, a.kind, x, baseY, h, P.legFL, pose.legFL, flip);
+  drawSpritePart(ctx, a.kind, x, baseY, h, P.body, pose.body, flip);
+  drawSpritePart(ctx, a.kind, x, baseY, h, P.legBR, pose.legBR, flip);
+  drawSpritePart(ctx, a.kind, x, baseY, h, P.legFR, pose.legFR, flip);
+  if (bird || pose.wing) drawSpritePart(ctx, a.kind, x, baseY, h, P.wing, -pose.wing, flip);
+  drawSpritePart(ctx, a.kind, x, baseY, h, P.head, pose.head, flip);
+  return true;
+}
 
 const GRASS_TONES = ['#8fd07c', '#9ed98a', '#86c96f', '#a8e294', '#7fc465', '#95d982'];
 const SAND_TONES = ['#f6e3b4', '#f2dfae', '#f9eac2'];
@@ -370,7 +541,49 @@ export function drawWorld(ctx, G, W, H) {
     cache.width = MW * TILE; cache.height = MH * TILE;
     const cctx = cache.getContext('2d');
     const savedTime = G.time; G.time = 0;
-    for (let y = 0; y < MH; y++) for (let x = 0; x < MW; x++) drawTile(cctx, G, x, y, true);
+    // Each tile is drawn lifted by its terrain height, so hills and
+    // terraces read as real relief instead of a flat board.
+    for (let y = 0; y < MH; y++) for (let x = 0; x < MW; x++) {
+      cctx.save();
+      cctx.translate(0, -tileHeight(G.world, x, y) * ELEV);
+      drawTile(cctx, G, x, y, true);
+      cctx.restore();
+    }
+    // Cliff / terrace faces where the ground drops to the south, plus
+    // slope shading: sunlit crests, shaded hollows.
+    for (let y = 0; y < MH; y++) for (let x = 0; x < MW; x++) {
+      const h = tileHeight(G.world, x, y);
+      const hs = tileHeight(G.world, x, y + 1);
+      const px = x * TILE, py = y * TILE - h * ELEV;
+      const drop = (h - hs) * ELEV;
+      if (drop > 3.5 && tileAtXY(G, x, y) !== T.WATER) {
+        const grad = cctx.createLinearGradient(0, py + TILE, 0, py + TILE + drop);
+        grad.addColorStop(0, '#a87f4e'); grad.addColorStop(0.35, '#8a6a42');
+        grad.addColorStop(1, '#6f5233');
+        cctx.fillStyle = grad;
+        cctx.fillRect(px - 1, py + TILE - 2, TILE + 2, drop + 2);
+        cctx.fillStyle = 'rgba(255,240,210,.35)';
+        cctx.fillRect(px - 1, py + TILE - 2, TILE + 2, 3);
+        cctx.strokeStyle = 'rgba(70,48,26,.45)'; cctx.lineWidth = 2;
+        for (let i = 1; i <= 2; i++) {
+          const ly = py + TILE + drop * i / 3;
+          cctx.beginPath(); cctx.moveTo(px + 2, ly);
+          cctx.quadraticCurveTo(px + TILE / 2, ly + 2.5, px + TILE - 2, ly); cctx.stroke();
+        }
+        // grass lip hanging over the edge
+        cctx.fillStyle = '#7fc465';
+        for (let i = 0; i < 4; i++) {
+          cctx.beginPath();
+          cctx.ellipse(px + 6 + i * 10, py + TILE - 1, 6, 3.4, 0, 0, 6.29); cctx.fill();
+        }
+      }
+      const shadeAmt = Math.max(-0.16, Math.min(0.20, (h - hs) * 0.10));
+      if (Math.abs(shadeAmt) > 0.03 && tileAtXY(G, x, y) !== T.WATER) {
+        cctx.fillStyle = shadeAmt > 0 ? `rgba(255,250,215,${shadeAmt})`
+                                      : `rgba(40,70,40,${-shadeAmt})`;
+        cctx.fillRect(px - 1, py - 1, TILE + 2, TILE + 2);
+      }
+    }
     G.time = savedTime;
     drawWorld.groundCache = cache;
   }
@@ -397,20 +610,36 @@ export function drawWorld(ctx, G, W, H) {
   const inView = (x, y) => x > vx0 && x < vx1 && y > vy0 && y < vy1;
   drawPlots(ctx, G);
   const sprites = [];
-  for (const o of G.world.objects) if (inView(o.x, o.y)) sprites.push({ y: o.y, draw: () => drawObject(ctx, G, o) });
-  for (const b of G.world.buildings) if (inView(b.x + 80, b.y + 60))
-    sprites.push({ y: b.y + (b.h || BUILDINGS[b.type]?.h || 3) * TILE, draw: () => drawBuilding(ctx, G, b) });
+  // Everything stands on the terrain: draw lifted by the local height.
+  // Depth still sorts by logical base y, so walking behind a building or
+  // tree hides you and walking in front covers it — no clipping through.
+  const lifted = (x, y, fn) => () => {
+    ctx.save(); ctx.translate(0, -elevAt(G, x, y)); fn(); ctx.restore();
+  };
+  for (const o of G.world.objects) if (inView(o.x, o.y))
+    sprites.push({ y: o.y, draw: lifted(o.x, o.y, () => drawObject(ctx, G, o)) });
+  for (const b of G.world.buildings) if (inView(b.x + 80, b.y + 60)) {
+    const baseY = b.y + (b.h || BUILDINGS[b.type]?.h || 3) * TILE;
+    sprites.push({ y: baseY, draw: lifted(b.x + 60, baseY, () => drawBuilding(ctx, G, b)) });
+  }
   for (const a of G.world.animals) if (!(G.player.riding && a === G.horse) && inView(a.x, a.y))
-    sprites.push({ y: a.y, draw: () => drawAnimal(ctx, G, a) });
+    sprites.push({ y: a.y, draw: lifted(a.x, a.y, () => drawAnimal(ctx, G, a)) });
   const NPC_SPRITE = { momo: 'mayor', baker: 'baker', fisher: 'fisher', kid: 'kid' };
   for (const n of G.world.npcs) if (inView(n.x, n.y))
-    sprites.push({ y: n.y, draw: () => drawPerson(ctx, n.x, n.y, n.color, n.icon, G.time, false, n.name, NPC_SPRITE[n.id]) });
+    sprites.push({ y: n.y, draw: lifted(n.x, n.y, () =>
+      drawPerson(ctx, n.x, n.y, n.color, n.icon, G.time, false, n.name, NPC_SPRITE[n.id], false, 'idle')) });
   const ROLE_ICON = { harvest: '🌾', water: '💧', collect: '🧺' };
   for (const w of G.workers) if (inView(w.x, w.y))
-    sprites.push({ y: w.y, draw: () => drawPerson(ctx, w.x, w.y, '#5da873',
-      ROLE_ICON[w.role] || w.icon, G.time + w.phase, w.moving, null, 'worker') });
-  if (G.merchant.present) sprites.push({ y: G.merchant.y, draw: () => drawMerchant(ctx, G) });
-  sprites.push({ y: G.player.y, draw: () => drawPlayer(ctx, G) });
+    sprites.push({ y: w.y, draw: lifted(w.x, w.y, () => drawPerson(ctx, w.x, w.y, '#5da873',
+      ROLE_ICON[w.role] || w.icon, G.time + w.phase, w.moving, null, 'worker', false,
+      w.moving ? 'walk' : (w.role === 'water' ? 'water' : 'work'))) });
+  // Construction crew: two builders hammering at each unfinished site.
+  for (const c of G.crew || []) if (inView(c.x, c.y))
+    sprites.push({ y: c.y, draw: lifted(c.x, c.y, () => drawPerson(ctx, c.x, c.y, '#e8a13c',
+      '🔨', G.time + c.phase, false, null, 'worker', false, 'hammer')) });
+  if (G.merchant.present) sprites.push({ y: G.merchant.y,
+    draw: lifted(G.merchant.x, G.merchant.y, () => drawMerchant(ctx, G)) });
+  sprites.push({ y: G.player.y, draw: lifted(G.player.x, G.player.y, () => drawPlayer(ctx, G)) });
   sprites.sort((a, b) => a.y - b.y).forEach(s => s.draw());
 
   if (G.buildGhost) drawGhost(ctx, G);
@@ -429,7 +658,8 @@ function drawCrops(ctx, G, x0, x1, y0, y1) {
     .filter(c => c.tx >= x0 && c.tx <= x1 && c.ty >= y0 && c.ty <= y1)
     .sort((a, b) => a.ty - b.ty);
   for (const c of list) {
-    const px = c.tx * TILE + TILE / 2, py = c.ty * TILE + TILE / 2;
+    const px = c.tx * TILE + TILE / 2;
+    const py = c.ty * TILE + TILE / 2 - elevAt(G, px, c.ty * TILE + TILE / 2);
     const def = CROPS[c.kind], g = Math.min(1, c.growth), t = G.time;
     const h = (8 + g * 30 * def.tall) / SQUASH;   // counter the ground squash
     const sway = Math.sin(t * 2 + px * 0.04) * 2.4 * g;
@@ -599,6 +829,15 @@ function drawBuilding(ctx, G, b) {
     ctx.moveTo(fx + fw, base); ctx.lineTo(fx, top); ctx.stroke();
     ctx.font = '26px serif'; ctx.textAlign = 'center';
     ctx.fillText('🔨', fx + fw / 2 + Math.sin(G.time * 6) * 10, base - wallH * 0.55);
+    // staged build, per the design: foundation -> frame -> roof -> done
+    const stage = p < 0.3 ? '🧱 Foundation' : p < 0.65 ? '🪵 Framing'
+      : p < 0.92 ? '🏠 Roofing' : '🎀 Finishing touches';
+    const secsLeft = Math.ceil(b.buildT * (BUILDINGS[b.type]?.buildSec || 10));
+    ctx.font = 'bold 14px Trebuchet MS, sans-serif';
+    const slabel = `${st.icon} ${st.name} — ${stage} · ${secsLeft}s`;
+    const stw = ctx.measureText(slabel).width + 22;
+    ctx.fillStyle = 'rgba(80,55,30,.92)'; rr(ctx, x + w / 2 - stw / 2, ridge - 52, stw, 26, 13); ctx.fill();
+    ctx.fillStyle = '#fff7e8'; ctx.fillText(slabel, x + w / 2, ridge - 34);
     progressBar(ctx, x + 8, ridge - 18, w - 16, p, '#f2b84b', '🔨');
     return;
   }
@@ -1322,34 +1561,38 @@ function drawObject(ctx, G, o) {
   ctx.restore();
 }
 
+// Fallback (code-drawn) sizes follow the same relative scale as the sprites.
 const ANIMAL_STYLE = {
-  chicken: { body: '#fff6ea', head: '#fff6ea', size: 0.85, icon: '🥚' },
-  cow:     { body: '#fff6ea', head: '#f7d9c4', size: 1.55, icon: '🥛' },
-  sheep:   { body: '#fdf6ec', head: '#8a6a55', size: 1.3, icon: '🧶' },
-  pig:     { body: '#f7b8c9', head: '#f7b8c9', size: 1.3, icon: '💗' },
-  duck:    { body: '#fdf3b8', head: '#fdf3b8', size: 0.82,  icon: '🥚' },
-  cat:     { body: '#f2a65a', head: '#f2a65a', size: 0.78, icon: '💗' },
-  dog:     { body: '#c98a5a', head: '#c98a5a', size: 0.98,  icon: '💗' },
-  horse:   { body: '#e8b48a', head: '#e8b48a', size: 1.75,  icon: '🥕' },
-  goat:    { body: '#f3ead8', head: '#f3ead8', size: 1.1,   icon: '🥛' },
-  rabbit:  { body: '#fdf6ec', head: '#fdf6ec', size: 0.7,   icon: '💗' },
-  fox:     { body: '#e8873c', head: '#e8873c', size: 0.85,  icon: '💗' },
-  deer:    { body: '#d9a066', head: '#d9a066', size: 1.2,   icon: '💗' },
+  chicken: { body: '#fff6ea', head: '#fff6ea', size: 0.45, icon: '🥚' },
+  cow:     { body: '#fff6ea', head: '#f7d9c4', size: 1.5,  icon: '🥛' },
+  sheep:   { body: '#fdf6ec', head: '#8a6a55', size: 1.15, icon: '🧶' },
+  pig:     { body: '#f7b8c9', head: '#f7b8c9', size: 1.1,  icon: '💗' },
+  duck:    { body: '#fdf3b8', head: '#fdf3b8', size: 0.48, icon: '🥚' },
+  cat:     { body: '#f2a65a', head: '#f2a65a', size: 0.55, icon: '💗' },
+  dog:     { body: '#c98a5a', head: '#c98a5a', size: 0.75, icon: '💗' },
+  horse:   { body: '#e8b48a', head: '#e8b48a', size: 1.7,  icon: '🥕' },
+  goat:    { body: '#f3ead8', head: '#f3ead8', size: 1.05, icon: '🥛' },
+  rabbit:  { body: '#fdf6ec', head: '#fdf6ec', size: 0.42, icon: '💗' },
+  fox:     { body: '#e8873c', head: '#e8873c', size: 0.68, icon: '💗' },
+  deer:    { body: '#d9a066', head: '#d9a066', size: 1.35, icon: '💗' },
 };
-// Painted sprite heights per animal (the art faces right; flip when walking left).
-const ANIMAL_SPRITE_H = { horse: 94, cow: 80, sheep: 74, pig: 70, chicken: 54,
-  duck: 54, cat: 52, dog: 60, goat: 68, rabbit: 50, fox: 58, deer: 78 };
+// Painted sprite heights per animal (the art faces right; flip when walking
+// left). Sized against the 86px-tall person so relative scale reads true:
+// hens/ducks/rabbits are knee-high, cats/dogs mid, sheep/pigs/goats waist
+// to chest, deer/cows/horses the biggest things on the island.
+const ANIMAL_SPRITE_H = { horse: 90, cow: 78, sheep: 60, pig: 56, chicken: 34,
+  duck: 36, cat: 40, dog: 48, goat: 62, rabbit: 32, fox: 46, deer: 76 };
 
 export function drawAnimal(ctx, G, a) {
   const st = ANIMAL_STYLE[a.kind], s = st.size, t = G.time;
   const moving = a.state === 'walk';
   const bob = moving ? Math.abs(Math.sin(t * 9 + a.x * 0.05)) * 3.4 : Math.sin(t * 2 + a.x * 0.05) * 0.9;
   const flip = Math.cos(a.dir) < 0 ? -1 : 1;
-  shadow(ctx, a.x, a.y + 8 * s, 20 * s);
+  shadow(ctx, a.x, a.y + 8, (ANIMAL_SPRITE_H[a.kind] || 56) * 0.34);
   if (spriteReady(a.kind)) {
     const h = ANIMAL_SPRITE_H[a.kind] || 64;
-    const lean = moving ? Math.sin(t * 9 + a.x * 0.05) * 0.035 : (a.state === 'graze' ? 0.05 : 0);
-    drawSpriteH(ctx, a.kind, a.x, a.y + 11 - bob, h, { flip: flip < 0, rot: lean * flip });
+    const hop = a.ready ? Math.abs(Math.sin(t * 5 + a.x)) * 4 : 0;
+    drawAnimalRig(ctx, a, a.x, a.y + 11 - bob - hop, h, t, moving, flip < 0);
     const topY = spriteTopY(a.kind, a.y + 11, h);
     ctx.font = '18px serif'; ctx.textAlign = 'center';
     if (a.ready) ctx.fillText(st.icon, a.x, topY - 8 - Math.abs(Math.sin(t * 3.6)) * 5);
@@ -1424,13 +1667,16 @@ export function drawAnimal(ctx, G, a) {
   else if (a.hearts > 0) ctx.fillText('💗', a.x + Math.sin(t * 5) * 6, a.y - 44 * s - (1 - a.hearts) * 16);
 }
 
-export function drawPerson(ctx, x, y, color, icon, t, moving, name, sprite, flip) {
+export function drawPerson(ctx, x, y, color, icon, t, moving, name, sprite, flip, action) {
   const bob = moving ? Math.abs(Math.sin(t * 10)) * 4.4 : Math.sin(t * 2.2) * 1;
   shadow(ctx, x, y + 15, 18);
   if (sprite && spriteReady(sprite)) {
-    const h = sprite === 'kid' ? 78 : 94;
-    const sway = moving ? Math.sin(t * 10) * 0.045 : Math.sin(t * 2.2) * 0.012;
-    drawSpriteH(ctx, sprite, x, y + 15 - bob, h, { flip: !!flip, rot: sway });
+    // 86px adult: head clears a cottage door, animals scale against this.
+    // Skeletal rig: legs stride, arms counter-swing, work poses chop/pour.
+    const h = sprite === 'kid' ? 66 : 86;
+    drawPersonRig(ctx, sprite, x, y + 15 - bob, h, t, moving, !!flip, action);
+    if (action && action !== 'idle' && action !== 'walk')
+      drawTool(ctx, x, y + 15 - bob, h, action, t, !!flip);
     const topY = spriteTopY(sprite, y + 15, h);
     if (icon) { ctx.font = '19px serif'; ctx.textAlign = 'center';
       ctx.fillText(icon, x + 24, topY + 16 - bob); }
@@ -1501,12 +1747,15 @@ function drawPlayer(ctx, G) {
   if (p.riding && G.horse) {
     const h = { ...G.horse, x: p.x, y: p.y, dir: p.dir, state: p.moving ? 'walk' : 'idle' };
     drawAnimal(ctx, G, h);
-    // rider sits up on the pony's back, smaller than standing
+    // rider sits on the pony's back: torso/head rig, legs draped (idle pose)
     if (spriteReady('player'))
-      drawSpriteH(ctx, 'player', p.x - (flip ? -6 : 6), p.y - 34 - bob * 0.7, 76, { flip });
+      drawPersonRig(ctx, 'player', p.x - (flip ? -6 : 6), p.y - 30 - bob * 0.7, 68,
+        G.time, false, flip, 'idle');
     else drawPerson(ctx, p.x, p.y - 52, '#e57ba0', null, G.time, false);
   } else if (spriteReady('player')) {
-    drawPerson(ctx, p.x, p.y, '#e57ba0', null, G.time, p.moving, null, 'player', flip);
+    const action = p.actionT > 0 ? p.action : (p.moving ? 'walk' : 'idle');
+    drawPerson(ctx, p.x, p.y, '#e57ba0', null, G.time, p.moving && action === 'walk',
+      null, 'player', flip, action);
   } else {
     drawPerson(ctx, p.x, p.y, '#e57ba0', null, G.time, p.moving);
     // straw hat with a pink ribbon and flower, like the concept heroine

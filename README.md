@@ -1,13 +1,18 @@
 # Petal Isle Farm 🌸
 
 A tiny open-world island farm that runs offline in a desktop browser.
-Farm, fish, raise animals, tame and ride a pony, run little workshops
-(mill, dairy, bakery, textile, jam shop), trade with raw-goods,
-finished-goods and occasional special (double-price) merchant trucks at
-the station, hire workers and assign them jobs, buy dashed land plots to
-till into new fields, and build workshops, roads and fences anywhere on
-the island — no unlock gates. Buildings, trees, animals and people are
-hand-painted 2.5D sprites; terrain, water and crops are drawn in code.
+You start humble — a farmhouse, a little field, two hens and a sheep —
+and build the island up yourself: sell first crops to the merchant
+trucks at the station, then place a chicken coop, a mill and further
+workshops (dairy, bakery, textile, jam shop) anywhere green while the
+construction crew builds them stage by stage. Buy livestock and dashed
+land plots, hire workers and assign them jobs, tame and ride the wild
+pony, fish, and explore rolling hills, cliffs and terraces — the whole
+island is walkable from day one, no unlock gates. Buildings, trees,
+animals and people are hand-painted 2.5D sprites animated with a
+layered-part skeletal rig (striding legs, swinging arms, grazing heads,
+wagging tails); terrain, water and crops are drawn in code. Walls,
+fences, trees and stalls are solid, and click-to-move routes around them.
 
 ## Play
 
@@ -25,7 +30,8 @@ craft in batches with +/− quantity. Press E at the station for the
 merchant timetable, and on a dashed land plot to buy and till it.
 Click the minimap to set a waypoint and follow the dashed route.
 
-Demo scenes for screenshots: `index.html?scene=farm|village|station|island`.
+Demo scenes for screenshots: `index.html?scene=start|farm|village|station|hill|action|island`
+(`start` is the true humble opening; the others stage a built-up farm).
 
 ## Layout
 

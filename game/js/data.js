@@ -68,15 +68,19 @@ export const RECIPES = {
 };
 
 // Buildings the player can place anywhere (free placement, no unlock gates).
+// Nothing functional is prebuilt: the player pays coins + materials, places
+// it freely, and the construction crew builds it over buildSec seconds.
+// Early buildings are priced so the first sales + quest rewards cover them:
+// coop first, then the mill, then the pricier workshops as goods get richer.
 export const BUILDINGS = {
-  mill:      { name: 'Mill',        icon: '🏭', cost: 180, wood: 10, stone: 6,  w: 3, h: 3, roof: '#d9764a', wall: '#fff3df', buildSec: 24, desc: 'Wheat → flour, cane → sugar' },
-  dairy:     { name: 'Dairy',       icon: '🧀', cost: 260, wood: 12, stone: 8,  w: 3, h: 3, roof: '#6fa8d8', wall: '#eef6fb', buildSec: 30, desc: 'Milk + salt → cheese' },
-  bakery:    { name: 'Bakery',      icon: '🥐', cost: 320, wood: 14, stone: 10, w: 3, h: 3, roof: '#e57ba0', wall: '#fff0f5', buildSec: 34, desc: 'Flour + egg + sugar → cake' },
-  textile:   { name: 'Textile',     icon: '🧶', cost: 300, wood: 12, stone: 8,  w: 3, h: 3, roof: '#b18fd9', wall: '#f7f1fd', buildSec: 32, desc: 'Wool → sweaters, cotton → cloth' },
-  jamshop:   { name: 'Jam Shop',    icon: '🫙', cost: 220, wood: 10, stone: 6,  w: 3, h: 3, roof: '#d65a6f', wall: '#fdeef0', buildSec: 26, desc: 'Berries + sugar → jam' },
-  warehouse: { name: 'Warehouse',   icon: '📦', cost: 150, wood: 16, stone: 4,  w: 3, h: 2, roof: '#a8743f', wall: '#f0e2c8', buildSec: 20, desc: '+80 storage, workers haul here' },
-  coop:      { name: 'Chicken Coop',icon: '🐔', cost: 120, wood: 12, stone: 2,  w: 3, h: 2, roof: '#e8a13c', wall: '#fdf3dd', buildSec: 18, desc: 'Hens lay eggs faster' },
-  barn:      { name: 'Barn',        icon: '🏠', cost: 240, wood: 20, stone: 6,  w: 4, h: 3, roof: '#c94f42', wall: '#fbe9e4', buildSec: 30, desc: 'Cows & sheep produce faster' },
+  coop:      { name: 'Chicken Coop',icon: '🐔', cost: 90,  wood: 8,  stone: 0,  w: 3, h: 2, roof: '#e8a13c', wall: '#fdf3dd', buildSec: 12, desc: 'Hens lay eggs faster' },
+  mill:      { name: 'Mill',        icon: '🏭', cost: 150, wood: 10, stone: 6,  w: 3, h: 3, roof: '#d9764a', wall: '#fff3df', buildSec: 20, desc: 'Wheat → flour, cane → sugar' },
+  warehouse: { name: 'Warehouse',   icon: '📦', cost: 120, wood: 12, stone: 4,  w: 3, h: 2, roof: '#a8743f', wall: '#f0e2c8', buildSec: 16, desc: '+80 storage, workers haul here' },
+  barn:      { name: 'Barn',        icon: '🏠', cost: 200, wood: 16, stone: 6,  w: 4, h: 3, roof: '#c94f42', wall: '#fbe9e4', buildSec: 26, desc: 'Cows & sheep produce faster' },
+  jamshop:   { name: 'Jam Shop',    icon: '🫙', cost: 200, wood: 10, stone: 6,  w: 3, h: 3, roof: '#d65a6f', wall: '#fdeef0', buildSec: 24, desc: 'Berries + sugar → jam' },
+  dairy:     { name: 'Dairy',       icon: '🧀', cost: 240, wood: 12, stone: 8,  w: 3, h: 3, roof: '#6fa8d8', wall: '#eef6fb', buildSec: 28, desc: 'Milk + salt → cheese' },
+  textile:   { name: 'Textile',     icon: '🧶', cost: 280, wood: 12, stone: 8,  w: 3, h: 3, roof: '#b18fd9', wall: '#f7f1fd', buildSec: 30, desc: 'Wool → sweaters, cotton → cloth' },
+  bakery:    { name: 'Bakery',      icon: '🥐', cost: 300, wood: 14, stone: 10, w: 3, h: 3, roof: '#e57ba0', wall: '#fff0f5', buildSec: 32, desc: 'Flour + egg + sugar → cake' },
   fence:     { name: 'Fence',       icon: '🚧', cost: 4,   wood: 1,  stone: 0,  w: 1, h: 1, roof: '#b08954', wall: '#d9b57f', buildSec: 2,  desc: 'Keeps animals cosy' },
   road:      { name: 'Stone Road',  icon: '🛣️', cost: 3,   wood: 0,  stone: 1,  w: 1, h: 1, roof: '#cbbfa8', wall: '#e5dcc8', buildSec: 1,  desc: 'Walk & ride faster on roads' },
   lamp:      { name: 'Garden Lamp', icon: '🏮', cost: 25,  wood: 2,  stone: 1,  w: 1, h: 1, roof: '#f2b84b', wall: '#fff3d6', buildSec: 4,  desc: 'Glows at night' },
@@ -89,22 +93,41 @@ export const LANDMARKS = [
   'Waterfall', 'Hot Spring', 'Beach & Pier', 'Orchard', 'Pine Forest',
 ];
 
+// The quest chain is the building tutorial, per the design outline:
+// first crops -> first sale -> coop -> mill -> production chain -> hire
+// help -> buy land -> pony -> thriving island. Rewards are sized so each
+// step funds the next build; nothing is gated, the chain only guides.
 export const QUESTS = [
   { id: 'meet',    text: 'Talk to Mayor Momo in the village (follow the dashed route)', reward: 30 },
-  { id: 'harvest', text: 'Harvest 6 crops from your fields', need: 6, reward: 40 },
-  { id: 'animal',  text: 'Collect 4 animal goods (eggs, milk or wool)', need: 4, reward: 50 },
-  { id: 'sell',    text: 'Sell goods to a merchant at the station', need: 1, reward: 60 },
-  { id: 'build',   text: 'Build any workshop (press B, place it anywhere)', need: 1, reward: 80 },
-  { id: 'craft',   text: 'Craft 3 finished goods in a workshop', need: 3, reward: 100 },
-  { id: 'horse',   text: 'Tame the wild pony with carrots, then ride it', need: 1, reward: 120 },
+  { id: 'harvest', text: 'Harvest 6 crops from your little field (water with E, keys 1–6 plant)', need: 6, reward: 40 },
+  { id: 'sell',    text: 'Sell goods to a merchant truck at the station', need: 1, reward: 60 },
+  { id: 'coop',    text: 'Build a Chicken Coop (press B, place it anywhere green)', need: 1, reward: 50 },
+  { id: 'mill',    text: 'Build a Mill — wheat becomes flour, cane becomes sugar', need: 1, reward: 70 },
+  { id: 'craft',   text: 'Craft 3 finished goods (flour, sugar…) and collect them', need: 3, reward: 90 },
+  { id: 'hire',    text: 'Hire a worker (press I) and give them a job', need: 1, reward: 60 },
+  { id: 'expand',  text: 'Buy a dashed land plot and till it into new fields', need: 1, reward: 80 },
+  { id: 'horse',   text: 'Tame the wild pony with 3 carrots, then ride it', need: 1, reward: 120 },
   { id: 'rich',    text: 'Reach 1,500 coins — a thriving little island!', need: 1500, reward: 200 },
 ];
 
+// Livestock for sale (backpack panel). Start with two hens and a sheep;
+// grow the herd by buying, breeding pairs, and taming the pony.
+export const ANIMAL_SHOP = [
+  { kind: 'chicken', name: 'Hen',   icon: '🐔', price: 40,  gives: 'eggs' },
+  { kind: 'duck',    name: 'Duck',  icon: '🦆', price: 50,  gives: 'eggs' },
+  { kind: 'sheep',   name: 'Sheep', icon: '🐑', price: 90,  gives: 'wool' },
+  { kind: 'goat',    name: 'Goat',  icon: '🐐', price: 100, gives: 'milk' },
+  { kind: 'pig',     name: 'Pig',   icon: '🐷', price: 110, gives: 'company' },
+  { kind: 'cow',     name: 'Cow',   icon: '🐄', price: 160, gives: 'milk ×2' },
+  { kind: 'cat',     name: 'Cat',   icon: '🐱', price: 60,  gives: 'company' },
+  { kind: 'dog',     name: 'Dog',   icon: '🐶', price: 70,  gives: 'company' },
+];
+
 export const NPC_LINES = {
-  momo:  ['Welcome to Petal Isle! The whole island is yours to farm and build on.',
-          'Merchants stop at the station twice a day. Finished goods fetch far more than raw ones!',
-          'No fences around progress here — build wherever the grass is green.'],
-  baker: ['Flour, egg, sugar, milk… that is a cake worth 68 coins, friend.',
+  momo:  ['Welcome to Petal Isle! A farmhouse, a little field, two hens and a sheep — the rest is yours to build.',
+          'Sell your first crops at the station, then build a coop and a mill (press B). The crew does the hammering!',
+          'No fences around progress here — the whole island is walkable, build wherever the grass is green.'],
+  baker: ['Build me a Bakery someday: flour, egg, sugar, milk… that is a cake worth 68 coins, friend.',
           'Rain waters your crops for free. The sky is a good farmhand.'],
   fisher:['Fish bite best off the pier at dawn. Salt pans shine by the beach.',
           'Grill a fish with salt and the finished-goods merchant pays double.'],

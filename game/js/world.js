@@ -46,9 +46,11 @@ export function buildWorld() {
   const roadH = (x0, x1, y) => { for (let x = x0; x <= x1; x++) set(x, y, at(x, y) === T.WATER ? T.BRIDGE : T.ROAD); };
   const roadV = (y0, y1, x) => { for (let y = y0; y <= y1; y++) set(x, y, at(x, y) === T.WATER ? T.BRIDGE : T.ROAD); };
 
-  // Farm fields (west), pasture, orchard, village plaza, station yard.
-  rect(8, 26, 12, 8, T.SOIL);            // main fields
-  rect(8, 36, 10, 5, T.SOIL);            // south fields
+  // Humble start (design: 经济起点 = 初始金币 + 基础农场): one small
+  // tilled patch by the farmhouse. Everything bigger — more fields,
+  // workshops, barn, warehouse — the player buys and builds themselves;
+  // dashed land plots till into new fields later. Whole island walkable.
+  rect(9, 27, 6, 4, T.SOIL);             // starter patch, 6x4
   rect(30, 30, 10, 6, T.PLAZA);          // village plaza
   rect(46, 34, 12, 5, T.PLAZA);          // station yard
   rect(12, 44, 8, 3, T.SALT);            // salt pans by the beach
@@ -95,7 +97,7 @@ export function buildWorld() {
   // storytelling props, placed on the plaza / field edge by hand.
   addObj('clocktower', 34, 28);
   addObj('stall', 32, 33); addObj('stall', 38, 33); addObj('stall', 35, 35);
-  addObj('scarecrow', 19, 28); addObj('scarecrow', 8, 39);
+  addObj('scarecrow', 15, 26);
   addObj('signpost', 21, 32); addObj('signpost', 34, 32); addObj('signpost', 50, 35);
   addObj('trough', 15, 23); addObj('trough', 27, 22);
   addObj('umbrella', 22, 46); addObj('umbrella', 27, 47);
@@ -105,10 +107,13 @@ export function buildWorld() {
     type, tx: x, ty: y, x: x * TILE, y: y * TILE, queue: [], done: [], level: 1,
     buildT: prebuilt ? 0 : 1, smoke: rnd() * 2,
   });
-  addB('farmhouse', 22, 24); addB('coop', 24, 36); addB('barn', 14, 16);
-  addB('warehouse', 44, 30); addB('station', 50, 36); addB('mill', 40, 24);
-  // Village houses (decorative, NPCs live here).
-  addB('house', 30, 27); addB('house', 37, 27); addB('house', 31, 37); addB('house', 38, 37);
+  // Only world facilities stand at the start: your little farmhouse, the
+  // station merchants use, and two village cottages (mayor + baker).
+  // Coop, barn, warehouse and every workshop are player-built (press B):
+  // pay coins + materials, place freely, crew builds over time.
+  addB('farmhouse', 17, 23);
+  addB('station', 50, 36);
+  addB('house', 30, 27); addB('house', 37, 27);
 
   const animals = [];
   const addA = (kind, x, y, wild = false) => animals.push({
@@ -116,13 +121,15 @@ export function buildWorld() {
     dir: rnd() * 6.28, t: rnd() * 4, state: 'idle', produceT: rrange(18, 40),
     ready: false, happy: 0, wild, tamed: !wild, hearts: 0,
   });
-  for (let i = 0; i < 5; i++) addA('chicken', 25 + rnd() * 3, 38 + rnd() * 2);
-  for (let i = 0; i < 3; i++) addA('cow', 16 + rnd() * 6, 20 + rnd() * 4);
-  for (let i = 0; i < 4; i++) addA('sheep', 10 + rnd() * 6, 20 + rnd() * 4);
-  for (let i = 0; i < 2; i++) addA('pig', 26 + rnd() * 3, 20 + rnd() * 3);
-  addA('duck', 54, 14); addA('duck', 56, 16); addA('cat', 34, 32); addA('dog', 23, 27);
-  addA('goat', 21, 22); addA('goat', 24, 21);          // goats give milk too
-  addA('rabbit', 17, 32); addA('rabbit', 28, 30);      // ambient meadow friends
+  // Few animals at the start: two hens and one sheep are yours. The rest
+  // you buy (backpack panel, key I), breed from pairs, or tame (the pony).
+  // Ducks/rabbits/deer/fox are wild island life; cat and dog belong to
+  // the village. Pasture fence up north waits for your future herd.
+  addA('chicken', 16 + rnd() * 2, 28 + rnd() * 2);
+  addA('chicken', 18 + rnd() * 2, 29 + rnd() * 2);
+  addA('sheep', 13, 22);
+  addA('duck', 54, 14); addA('duck', 56, 16); addA('cat', 34, 32); addA('dog', 33, 35);
+  addA('rabbit', 24, 30); addA('rabbit', 44, 26);      // ambient meadow friends
   addA('deer', 12, 13); addA('fox', 47, 21);
   addA('horse', 20, 18, true);            // the wild pony to tame
 
@@ -141,7 +148,40 @@ export function buildWorld() {
     { name: 'Orchard', x: 30, y: 11 }, { name: 'Pine Forest', x: 13, y: 12 },
   ];
 
-  return { tiles, objects, buildings, animals, npcs, landmarks };
+  // Terrain height (in "storeys", ~13px visual lift each): rolling hills
+  // under the pine forest, windmill and lighthouse, a raised orchard and
+  // hot-spring terrace, waterfall cliffs, and a low beach. Farm, village,
+  // station, fields and roads stay flat terraces so buildings sit level;
+  // slopes between are walkable, steep steps act as cliffs.
+  const heights = new Float32Array(MW * MH);
+  const hill = (cx, cy, r, h) => {
+    for (let y = 0; y < MH; y++) for (let x = 0; x < MW; x++) {
+      const d = Math.hypot(x - cx, (y - cy) * 1.25) / r;
+      if (d < 1) heights[y * MW + x] += h * (Math.cos(d * Math.PI) * 0.5 + 0.5);
+    }
+  };
+  hill(13, 11, 10, 1.7);    // pine forest hill
+  hill(35, 7, 8, 1.9);      // windmill hill
+  hill(63, 12, 8, 2.4);     // lighthouse headland
+  hill(57, 4, 7, 2.2);      // waterfall cliffs
+  hill(46, 13, 7, 1.1);     // hot spring terrace
+  hill(29, 10, 9, 0.9);     // orchard slope
+  hill(20, 20, 8, 0.55);    // gentle pasture rise
+  hill(58, 26, 9, 0.8);     // east meadow rise
+  for (let y = 0; y < MH; y++) for (let x = 0; x < MW; x++) {
+    const t = at(x, y), i = y * MW + x;
+    if (t === T.WATER) heights[i] = -0.85;
+    else if (t === T.SAND) heights[i] = Math.min(heights[i], -0.3);
+    else if ([T.ROAD, T.PLAZA, T.SOIL, T.SOIL_WET, T.SALT, T.BRIDGE, T.STONE_ROAD].includes(t))
+      heights[i] = 0;
+    // keep the built-up terraces level even where a hill overlaps
+    if ((x >= 7 && x <= 27 && y >= 22 && y <= 34) ||   // farm
+        (x >= 28 && x <= 42 && y >= 25 && y <= 38) ||  // village
+        (x >= 43 && x <= 60 && y >= 29 && y <= 41))    // station
+      heights[i] = Math.min(heights[i], 0.12);
+  }
+
+  return { tiles, heights, objects, buildings, animals, npcs, landmarks };
 }
 
 export function tileAt(world, px, py) {
@@ -150,6 +190,22 @@ export function tileAt(world, px, py) {
   return world.tiles[y * MW + x];
 }
 export function walkable(world, px, py) { return tileAt(world, px, py) !== T.WATER; }
+
+// Smooth terrain height at a world position (bilinear over tile heights).
+export function heightAt(world, px, py) {
+  if (!world.heights) return 0;
+  const fx = Math.max(0, Math.min(MW - 1.001, px / TILE - 0.5));
+  const fy = Math.max(0, Math.min(MH - 1.001, py / TILE - 0.5));
+  const x0 = Math.floor(fx), y0 = Math.floor(fy);
+  const tx = fx - x0, ty = fy - y0;
+  const h = (x, y) => world.heights[Math.min(MH - 1, y) * MW + Math.min(MW - 1, x)];
+  return (h(x0, y0) * (1 - tx) + h(x0 + 1, y0) * tx) * (1 - ty)
+       + (h(x0, y0 + 1) * (1 - tx) + h(x0 + 1, y0 + 1) * tx) * ty;
+}
+export function tileHeight(world, tx, ty) {
+  if (!world.heights || tx < 0 || ty < 0 || tx >= MW || ty >= MH) return 0;
+  return world.heights[ty * MW + tx];
+}
 
 // True when any neighbouring tile is water (fishing spots, shore checks).
 export function nearWater(world, px, py) {

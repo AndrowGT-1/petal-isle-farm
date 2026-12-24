@@ -3,8 +3,8 @@
 // merchants buy at the station -> coins build more workshops, hire workers,
 // tame and ride the pony, and finish the mayor's quest chain.
 
-import { ITEMS, CROPS, RECIPES, BUILDINGS, QUESTS, NPC_LINES, MERCHANT_NAMES } from './data.js';
-import { TILE, MW, MH, T, buildWorld, tileAt, walkable } from './world.js';
+import { ITEMS, CROPS, RECIPES, BUILDINGS, QUESTS, NPC_LINES, MERCHANT_NAMES, ANIMAL_SHOP } from './data.js';
+import { TILE, MW, MH, T, buildWorld, tileAt, walkable, heightAt, tileHeight } from './world.js';
 import { drawWorld, drawMinimap, buildingStyle, SQUASH, invalidateGround } from './render.js';
 
 const canvas = document.getElementById('game');
@@ -16,13 +16,16 @@ const fmtTime = h => `${String(Math.floor(h)).padStart(2, '0')}:${String(Math.fl
 
 const G = {
   started: false, time: 0, day: 1, hour: 8, night: 0, dusk: 0, weather: 'sunny',
-  world: buildWorld(), crops: new Map(), effects: [], floaters: [], workers: [],
-  player: { x: 20 * TILE, y: 29 * TILE, dir: 0, moving: false, riding: false, speed: 215 },
-  cam: { x: 20 * TILE, y: 29 * TILE, zoom: 1.18 },
+  world: buildWorld(), crops: new Map(), effects: [], floaters: [], workers: [], crew: [],
+  player: { x: 16.5 * TILE, y: 28.5 * TILE, dir: 0, moving: false, riding: false, speed: 215 },
+  cam: { x: 16.5 * TILE, y: 28.5 * TILE, zoom: 1.18 },
+  // Humble start: enough coins/materials for the first coop after the
+  // first sale, not enough to skip the building-up loop.
   coins: 260, inv: { wheat: 4, carrot: 3, wood: 12, stone: 6, egg: 2 },
   mode: 'walk', waypoint: null, questTarget: null, nearLabel: '', near: null,
   merchant: { present: false, kind: 'raw', name: '', x: 52 * TILE, y: 40 * TILE, stayT: 0, nextIn: 75, orders: [], visits: 0 },
-  questIdx: 0, questProg: 0, stats: { harvest: 0, animal: 0, sold: 0, built: 0, crafted: 0 },
+  questIdx: 0, questProg: 0,
+  stats: { harvest: 0, animal: 0, sold: 0, built: 0, crafted: 0, builtTypes: {} },
   buildGhost: null, buildSel: null, buildRot: false, demolish: false, demolishTile: null,
   panel: null, horse: null, keys: {}, mouse: { x: 0, y: 0 },
   seedSel: 'wheat', toastT: 0,
@@ -37,19 +40,16 @@ const G = {
   pavedRoads: [],   // "tx,ty" of player-paved stone roads (for save/demolish)
 };
 G.horse = G.world.animals.find(a => a.kind === 'horse');
-// Starter crops so the farm is alive from the first second.
+// Your starting livestock (two hens, one sheep); the rest of the island's
+// animals are wild or belong to the village until you buy your own.
+for (const a of G.world.animals)
+  if (a.kind === 'chicken' || a.kind === 'sheep') a.owned = true;
+// A handful of starter crops in the little 6x4 patch — the first harvest
+// is minutes away, but the field is mostly empty soil waiting for you.
 [['wheat', 9, 27], ['wheat', 10, 27], ['carrot', 11, 27], ['strawberry', 12, 27],
- ['wheat', 9, 28], ['carrot', 10, 28], ['pumpkin', 13, 28], ['sugarcane', 14, 28],
- ['cotton', 15, 28], ['wheat', 9, 37], ['carrot', 10, 37]].forEach(([kind, tx, ty], i) => {
-  G.crops.set(tx + ',' + ty, { kind, tx, ty, growth: 0.25 + (i % 5) * 0.17, wet: i % 2 === 0 });
-});
-// A few planted rows so the fields look farmed, not empty dirt.
-['wheat', 'carrot', 'strawberry', 'sugarcane', 'cotton', 'pumpkin'].forEach((kind, row) => {
-  for (let tx = 9; tx <= 18; tx++) {
-    if (G.crops.has(tx + ',' + (29 + row))) continue;
-    G.crops.set(tx + ',' + (29 + row),
-      { kind, tx, ty: 29 + row, growth: 0.15 + ((tx * 7 + row * 3) % 10) * 0.09, wet: (tx + row) % 3 !== 0 });
-  }
+ ['wheat', 9, 28], ['carrot', 10, 28], ['wheat', 11, 28], ['sugarcane', 13, 28],
+].forEach(([kind, tx, ty], i) => {
+  G.crops.set(tx + ',' + ty, { kind, tx, ty, growth: 0.3 + (i % 5) * 0.16, wet: i % 2 === 0 });
 });
 
 // ------------------------------------------------------------------ audio
@@ -93,10 +93,14 @@ function storageCap() { return 60 + G.world.buildings.filter(b => b.type === 'wa
 
 function questCheck() {
   const q = QUESTS[G.questIdx]; if (!q) return;
-  const done = { meet: G.stats.metMayor, harvest: G.stats.harvest >= 6, animal: G.stats.animal >= 4,
-    sell: G.stats.sold >= 1, build: G.stats.built >= 1, craft: G.stats.crafted >= 3,
+  const built = t => !!(G.stats.builtTypes && G.stats.builtTypes[t])
+    || G.world.buildings.some(b => b.owned && b.type === t && b.buildT <= 0);
+  const done = { meet: G.stats.metMayor, harvest: G.stats.harvest >= 6,
+    sell: G.stats.sold >= 1, coop: built('coop'), mill: built('mill'),
+    craft: G.stats.crafted >= 3, hire: G.workers.length >= 1,
+    expand: G.plots.some(p => p.owned),
     horse: G.stats.rodeHorse, rich: G.coins >= 1500 }[q.id];
-  G.questProg = { harvest: G.stats.harvest, animal: G.stats.animal, craft: G.stats.crafted,
+  G.questProg = { harvest: G.stats.harvest, craft: G.stats.crafted,
     rich: G.coins }[q.id] ?? (done ? 1 : 0);
   if (done) {
     G.coins += q.reward; sfx.fanfare();
@@ -113,8 +117,9 @@ function updateQuestBox() {
   $('questProg').textContent = q.need ? `Progress ${Math.min(G.questProg, q.need)} / ${q.need} · reward ${q.reward} 🪙`
                                        : `Reward ${q.reward} 🪙`;
   const targets = { meet: G.world.npcs[0], sell: { x: 52 * TILE, y: 39 * TILE },
-    horse: G.horse, build: null, craft: null, harvest: { x: 12 * TILE, y: 29 * TILE },
-    animal: { x: 18 * TILE, y: 21 * TILE }, rich: { x: 52 * TILE, y: 39 * TILE } };
+    horse: G.horse, coop: null, mill: null, craft: null, hire: null,
+    expand: { x: 50.5 * TILE, y: 26.5 * TILE },
+    harvest: { x: 11 * TILE, y: 28 * TILE }, rich: { x: 52 * TILE, y: 39 * TILE } };
   G.questTarget = targets[q.id] || null;
   if (G.questTarget && !G.waypoint) G.waypoint = { ...G.questTarget };
 }
@@ -142,10 +147,109 @@ function refreshHud() {
 }
 
 // ------------------------------------------------------------------ movement
-function tryMove(ent, dx, dy) {
+// Collision: water, building bases, tree trunks, fences, stalls and
+// landmarks are solid. The box is at the feet/base, so you can walk
+// behind a house (and be hidden by it) but never through its walls.
+// Movement resolves per-axis, so you slide along walls and fences.
+const SOLID_OBJECTS = {
+  tree: 15, pine: 15, sakura: 15, apple: 15, windmill: 30, lighthouse: 28,
+  clocktower: 26, well: 22, beehive: 18, barrel: 15, hay: 20, rock: 19,
+  stump: 17, lamp: 10, scarecrow: 12, trough: 18, signpost: 10,
+};
+function solidAt(x, y, r = 12, fromX, fromY) {
+  if (!walkable(G.world, x, y + 8)) return true;
+  // steep terrain step = cliff face, unless on a road/plaza cut
+  if (fromX !== undefined) {
+    const dh = Math.abs(heightAt(G.world, x, y) - heightAt(G.world, fromX, fromY));
+    const t = tileAt(G.world, x, y);
+    if (dh > 0.55 && ![T.ROAD, T.PLAZA, T.BRIDGE, T.STONE_ROAD].includes(t)) return true;
+  }
+  for (const b of G.world.buildings) {
+    if (b.type === 'fence' || b.type === 'lamp' || b.type === 'flowerbed') {
+      if (b.type === 'fence' && x > b.x - r && x < b.x + TILE + r &&
+          y > b.y + TILE * 0.35 - r && y < b.y + TILE + r) return true;
+      continue;
+    }
+    const st = buildingStyle(b.type);
+    const bw = (b.w || st.w) * TILE, bh = (b.h || st.h) * TILE;
+    if (x > b.x + 6 - r && x < b.x + bw - 6 + r &&
+        y > b.y + bh - 58 - r && y < b.y + bh - 2 + r) return true;
+  }
+  for (const o of G.world.objects) {
+    if (o.kind === 'fence') {
+      if (x > o.x - TILE / 2 - r && x < o.x + TILE / 2 + r &&
+          y > o.y - 4 - r && y < o.y + 14 + r) return true;
+    } else if (o.kind === 'stall') {
+      if (x > o.x - 48 - r && x < o.x + 48 + r && y > o.y - 8 - r && y < o.y + 18 + r) return true;
+    } else if (SOLID_OBJECTS[o.kind]) {
+      const rr2 = SOLID_OBJECTS[o.kind] + r * 0.7;
+      if (Math.abs(x - o.x) < rr2 && Math.abs(y - (o.y + 6)) < rr2 * 0.72) return true;
+    }
+  }
+  return false;
+}
+function tryMove(ent, dx, dy, r = 12) {
   const nx = ent.x + dx, ny = ent.y + dy;
-  if (walkable(G.world, nx, ent.y + 8)) ent.x = nx;
-  if (walkable(G.world, ent.x, ny + 8)) ent.y = ny;
+  if (!solidAt(nx, ent.y, r, ent.x, ent.y)) ent.x = nx;
+  if (!solidAt(ent.x, ny, r, ent.x, ent.y)) ent.y = ny;
+}
+// Tile BFS for click-to-move: routes around water, buildings, fences and
+// cliffs instead of grinding straight through them.
+function findPath(sx, sy, tx, ty) {
+  const start = [Math.floor(sx / TILE), Math.floor(sy / TILE)];
+  const goal = [Math.floor(tx / TILE), Math.floor(ty / TILE)];
+  const key = (x, y) => y * MW + x;
+  const pass = (x, y) => {
+    if (x < 1 || y < 1 || x >= MW - 1 || y >= MH - 1) return false;
+    const px = x * TILE + TILE / 2, py = y * TILE + TILE / 2;
+    if (solidAt(px, py, 9)) return false;
+    return true;
+  };
+  if (!pass(goal[0], goal[1])) {
+    // nudge the goal to the nearest passable neighbour ring
+    let found = null;
+    for (let rad = 1; rad <= 3 && !found; rad++)
+      for (let dy = -rad; dy <= rad && !found; dy++)
+        for (let dx = -rad; dx <= rad; dx++)
+          if (pass(goal[0] + dx, goal[1] + dy)) { found = [goal[0] + dx, goal[1] + dy]; break; }
+    if (!found) return null;
+    goal[0] = found[0]; goal[1] = found[1];
+  }
+  const prev = new Map([[key(start[0], start[1]), null]]);
+  const queue = [start];
+  while (queue.length) {
+    const [x, y] = queue.shift();
+    if (x === goal[0] && y === goal[1]) break;
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+      const nx = x + dx, ny = y + dy;
+      if (prev.has(key(nx, ny)) || !pass(nx, ny)) continue;
+      if (dx && dy && (!pass(x + dx, y) || !pass(x, y + dy))) continue;
+      if (Math.abs(tileHeight(G.world, nx, ny) - tileHeight(G.world, x, y)) > 0.55) continue;
+      prev.set(key(nx, ny), [x, y]);
+      queue.push([nx, ny]);
+    }
+  }
+  if (!prev.has(key(goal[0], goal[1]))) return null;
+  const path = [];
+  let cur = goal;
+  while (cur) { path.push({ x: cur[0] * TILE + TILE / 2, y: cur[1] * TILE + TILE / 2 }); cur = prev.get(key(cur[0], cur[1])); }
+  path.reverse();
+  // line-of-sight smoothing so the route does not zig-zag tile to tile
+  const smooth = [];
+  let anchor = { x: sx, y: sy };
+  for (let i = 1; i < path.length; i++) {
+    const p = path[i];
+    let clear = true;
+    const steps = Math.ceil(Math.hypot(p.x - anchor.x, p.y - anchor.y) / 14);
+    for (let s = 1; s < steps; s++) {
+      const ix = anchor.x + (p.x - anchor.x) * s / steps;
+      const iy = anchor.y + (p.y - anchor.y) * s / steps;
+      if (solidAt(ix, iy, 10)) { clear = false; break; }
+    }
+    if (!clear) { smooth.push(path[i - 1]); anchor = path[i - 1]; }
+  }
+  smooth.push({ x: tx, y: ty });
+  return smooth;
 }
 function updatePlayer(dt) {
   const p = G.player; let mx = 0, my = 0;
@@ -157,15 +261,23 @@ function updatePlayer(dt) {
     if (mx || my) G.clickTarget = null;
   }
   if (!mx && !my && G.clickTarget) {
-    const d = dist(p, G.clickTarget);
-    if (d < 14) { const cb = G.clickTarget.onArrive; G.clickTarget = null; if (cb) cb(); }
-    else { mx = (G.clickTarget.x - p.x) / d; my = (G.clickTarget.y - p.y) / d; }
+    // follow the BFS route waypoint by waypoint (built on click)
+    const wp = G.clickTarget.path && G.clickTarget.path[0];
+    const target = wp || G.clickTarget;
+    const d = dist(p, target);
+    if (d < 16 && wp) G.clickTarget.path.shift();
+    else if (d < 14 && !wp) { const cb = G.clickTarget.onArrive; G.clickTarget = null; if (cb) cb(); }
+    else if (d >= 1) { mx = (target.x - p.x) / d; my = (target.y - p.y) / d; }
   }
   p.moving = !!(mx || my);
   if (p.moving) {
     const len = Math.hypot(mx, my) || 1;
     const onRoad = [T.ROAD, T.STONE_ROAD, T.BRIDGE, T.PLAZA].includes(tileAt(G.world, p.x, p.y));
-    let speed = p.speed * (G.keys.shift ? 1.55 : 1) * (p.riding ? 1.9 : 1) * (onRoad ? 1.25 : 1);
+    // slopes: climbing is slower, descending a little faster
+    const dh = heightAt(G.world, p.x + mx / len * 30, p.y + my / len * 30)
+             - heightAt(G.world, p.x, p.y);
+    const slope = Math.max(0.62, Math.min(1.18, 1 - dh * 0.55));
+    let speed = p.speed * (G.keys.shift ? 1.55 : 1) * (p.riding ? 1.9 : 1) * (onRoad ? 1.25 : 1) * slope;
     tryMove(p, mx / len * speed * dt, my / len * speed * dt);
     p.dir = Math.atan2(my, mx);
     if (p.riding && G.horse) { G.horse.x = p.x; G.horse.y = p.y; G.horse.dir = p.dir; }
@@ -206,8 +318,10 @@ function updateAnimals(dt) {
     if (a.state === 'walk') {
       const sp = a.kind === 'horse' && a.wild && !a.tamed ? 52 : 30;
       const nx = a.x + Math.cos(a.dir) * sp * dt, ny = a.y + Math.sin(a.dir) * sp * dt;
-      if (walkable(G.world, nx, ny + 6) && Math.hypot(nx - a.homeX, ny - a.homeY) < TILE * 7) { a.x = nx; a.y = ny; }
-      else a.dir += 2.4;
+      const r = a.kind === 'horse' || a.kind === 'cow' ? 15 : 10;
+      if (!solidAt(nx, ny, r, a.x, a.y) &&
+          Math.hypot(nx - a.homeX, ny - a.homeY) < TILE * 7) { a.x = nx; a.y = ny; }
+      else a.dir += 2.4;   // bumped into a fence/tree/wall: turn away
     }
     // produce eggs / milk / wool / honey over time
     const produces = { chicken: 'egg', duck: 'egg', cow: 'milk', sheep: 'wool', goat: 'milk' }[a.kind];
@@ -227,9 +341,14 @@ function updateBuildings(dt) {
       b.buildT -= dt / total;
       if (Math.random() < dt * 2.2) burst(b.x + TILE * 1.5, b.y + TILE, '✨');
       if (b.buildT <= 0) { b.buildT = 0; sfx.fanfare();
+        G.crew = G.crew.filter(c => c.site !== b);   // crew packs up and leaves
         G.effects.push({ kind: 'ring', x: b.x + TILE * 1.5, y: b.y + TILE * 2, t: 0.9, total: 0.9 });
-        toast(`🎉 ${buildingStyle(b.type).name} finished! Click it to start crafting.`);
-        G.stats.built++; questCheck(); }
+        burst(b.x + TILE * 1.5, b.y, '🎊');
+        toast(`🎉 ${buildingStyle(b.type).name} finished! ${RECIPES[b.type] ? 'Click it to start crafting.' : 'It is yours now.'}`);
+        G.stats.built++;
+        G.stats.builtTypes = G.stats.builtTypes || {};
+        G.stats.builtTypes[b.type] = true;
+        questCheck(); saveGame(); }
       continue;
     }
     if (b.queue.length) {
@@ -303,12 +422,23 @@ function updateWorkers(dt) {
       };
       w.target = jobs[w.role] || jobs.harvest || jobs.water || jobs.collect
         || { x: 20 * TILE + Math.random() * 160, y: 29 * TILE + Math.random() * 120, act: null };
+      w.path = null;
     }
     const d = dist(w, w.target);
     w.moving = d > 26;
-    if (w.moving) tryMove(w, (w.target.x - w.x) / d * 150 * dt, (w.target.y - w.y) / d * 150 * dt);
+    if (w.moving) {
+      if (!w.path || !w.path.length) w.path = findPath(w.x, w.y, w.target.x, w.target.y);
+      const wp = (w.path && w.path[0]) || w.target;
+      const wd = dist(w, wp) || 1;
+      if (wd < 16 && w.path && w.path.length) w.path.shift();
+      tryMove(w, (wp.x - w.x) / wd * 150 * dt, (wp.y - w.y) / wd * 150 * dt);
+    }
     else if (w.target.act) { w.target.act(); w.target = null; w.t = 0.4; }
   }
+}
+// Player work-action for the skeletal rig (hoe swing, watering, fishing…).
+function setAction(kind, sec = 0.9) {
+  G.player.action = kind; G.player.actionT = sec; G.player.actionStart = G.time;
 }
 function splash(c) {
   G.effects.push({ kind: 'splash', x: c.tx * TILE + 20, y: c.ty * TILE + 16, t: 0.55, total: 0.55 });
@@ -328,7 +458,35 @@ function collectAnimal(a, byWorker) {
   gain(item, a.kind === 'cow' ? 2 : 1, a.x, a.y);
   burst(a.x, a.y - 24, '💗');
   G.stats.animal++; if (!byWorker) sfx.pop();
+  // Happy pairs sometimes raise a baby — herds grow without only buying.
+  const herd = G.world.animals.filter(x => x.kind === a.kind && x.owned);
+  if (a.owned && herd.length >= 2 && herd.length < 8 && Math.random() < 0.10) {
+    const baby = spawnAnimal(a.kind, a.x + 30, a.y + 16, true);
+    baby.produceT = 90;
+    burst(baby.x, baby.y - 26, '🐣');
+    toast(`💗 A baby ${a.kind} joined the farm!`);
+    saveGame();
+  }
   questCheck();
+}
+// New livestock arrives by the farmhouse pasture and settles there.
+function spawnAnimal(kind, x, y, owned) {
+  const a = { kind, x, y, homeX: x, homeY: y, dir: Math.random() * 6.28,
+    t: Math.random() * 4, state: 'idle', produceT: 25 + Math.random() * 25,
+    ready: false, happy: 0, wild: false, tamed: true, hearts: 1, owned: !!owned };
+  G.world.animals.push(a);
+  return a;
+}
+function buyAnimal(entry) {
+  if (G.coins < entry.price) { toast(`Need ${entry.price} 🪙 for a ${entry.name} — sell goods at the station!`); return; }
+  G.coins -= entry.price;
+  const spot = { chicken: [17, 29], duck: [17, 30], sheep: [14, 22], goat: [16, 22],
+    pig: [19, 22], cow: [15, 21], cat: [18, 27], dog: [18, 28] }[entry.kind] || [17, 28];
+  const a = spawnAnimal(entry.kind,
+    spot[0] * TILE + Math.random() * 60, spot[1] * TILE + Math.random() * 40, true);
+  burst(a.x, a.y - 30, entry.icon); sfx.fanfare();
+  toast(`${entry.icon} Your new ${entry.name} settled in by the farm! It gives ${entry.gives}.`);
+  refreshHotbar(); saveGame(); openBackpack();
 }
 
 // ------------------------------------------------------------------ interaction
@@ -363,8 +521,10 @@ function findNear() {
   for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
     const c = G.crops.get((tx + dx) + ',' + (ty + dy));
     if (c) {
-      if (c.growth >= 1) return { label: `E — Harvest ${ITEMS[c.kind].name}`, act: () => harvestCrop(c) };
-      if (!c.wet) return { label: `E — Water the ${ITEMS[c.kind].name} 💧`, act: () => { c.wet = true; splash(c); sfx.splash(); } };
+      if (c.growth >= 1) return { label: `E — Harvest ${ITEMS[c.kind].name}`,
+        act: () => { setAction('work'); harvestCrop(c); } };
+      if (!c.wet) return { label: `E — Water the ${ITEMS[c.kind].name} 💧`,
+        act: () => { setAction('water', 1.1); c.wet = true; splash(c); sfx.splash(); } };
     }
   }
   // standing on an unbought land plot: offer to buy and till it
@@ -407,6 +567,7 @@ function waterNearby() {
     if (Math.hypot(c.tx * TILE - p.x, c.ty * TILE - p.y) < TILE * 4) c.wet = true;
 }
 function plantAt(tx, ty) {
+  setAction('work');
   const kind = G.seedSel, cost = CROPS[kind].seedCost;
   if (G.coins < cost) { toast('Not enough coins for seeds!'); return; }
   G.coins -= cost;
@@ -414,12 +575,14 @@ function plantAt(tx, ty) {
   burst(tx * TILE + 20, ty * TILE + 14, '🌱'); sfx.pop(); refreshHotbar();
 }
 function chop(o, item) {
+  setAction('hammer');
   o.hp--; o.shake = 1; sfx.thud();
   gain(item, 2, o.x, o.y);
   if (o.hp <= 0) { o.hp = 3; burst(o.x, o.y - 20, '✨'); toast('It will regrow — the island is generous.'); }
 }
 function fishHere() {
   const p = G.player;
+  setAction('fish', 1.6);
   sfx.splash(); burst(p.x, p.y - 10, '🎣');
   setTimeout(() => {
     if (Math.random() < 0.78) { gain('fish', 1, p.x, p.y); sfx.pop(); toast('🐟 Caught a fish! Grill it at a Bakery for 36 🪙.'); }
@@ -479,6 +642,7 @@ function demolishBuilding(b) {
   if (refundWood) gain('wood', refundWood);
   if (refundStone) gain('stone', refundStone);
   G.world.buildings = G.world.buildings.filter(x => x !== b);
+  G.crew = G.crew.filter(c => c.site !== b);
   burst(b.x + TILE * 1.5, b.y + TILE, '💨'); sfx.thud();
   toast(`🧨 ${st.name} demolished — refunded ${refundCoins} 🪙${refundWood ? `, ${refundWood} 🪵` : ''}${refundStone ? `, ${refundStone} 🪨` : ''}.`);
   refreshHotbar(); saveGame();
@@ -627,7 +791,13 @@ function openBackpack() {
       ${Object.entries(WORKER_ROLES).map(([role, r]) =>
         `<button class="small ${w.role === role ? '' : 'alt'}" data-role="${i}:${role}">${r.icon} ${r.label}</button>`).join('')}
       </div>`).join('') || '<p>No workers yet. Hire one and give them a job: harvesting, watering or collecting.</p>'}
-    <button class="small alt" id="hireBtn" ${G.coins >= 120 ? '' : 'disabled'}>Hire a worker (120 🪙)</button>`;
+    <button class="small alt" id="hireBtn" ${G.coins >= 120 ? '' : 'disabled'}>Hire a worker (120 🪙)</button>
+    <h3>🐄 Livestock market — your herd: ${G.world.animals.filter(a => a.owned).length} animals</h3>
+    <p>Start small, grow by buying and breeding pairs. A coop makes hens lay
+    faster, a barn speeds cows and sheep. The pony is tamed, not bought 🥕.</p>
+    <div class="grid">${ANIMAL_SHOP.map((e, i) =>
+      `<div class="card"><span class="ic">${e.icon}</span><b>${e.name}</b> gives ${e.gives}<br>
+       <button class="small" data-animal="${i}" ${G.coins >= e.price ? '' : 'disabled'}>Buy · ${e.price} 🪙</button></div>`).join('')}</div>`;
   for (const [kind, label] of Object.entries(kinds)) {
     const items = Object.keys(ITEMS).filter(k => ITEMS[k].kind === kind && (G.inv[k] || 0) > 0);
     if (!items.length) continue;
@@ -643,6 +813,8 @@ function openBackpack() {
       toast(`👷 Worker ${+i + 1} now on ${WORKER_ROLES[role].label.toLowerCase()} duty ${WORKER_ROLES[role].icon}`); }
     openBackpack();
   });
+  $('panel').querySelectorAll('[data-animal]').forEach(btn => btn.onclick = () =>
+    buyAnimal(ANIMAL_SHOP[+btn.dataset.animal]));
   $('hireBtn').onclick = () => {
     if (G.coins < 120) return;
     G.coins -= 120;
@@ -672,11 +844,14 @@ function openHelp() {
     <tr><td><b>Minimap</b></td><td>Click to set a waypoint; dashed line shows your route</td></tr>
   </table>
   <h3>The island loop</h3>
-  <p>Grow crops and raise animals → craft finished goods (milk + salt = cheese 🧀,
-  flour + egg + sugar + milk = cake 🍰, wool = sweater 🧥) → sell to the merchant
-  trucks at the station → build more workshops, hire workers, tame the pony with
-  carrots, and explore: waterfall, hot spring, lighthouse, orchard and pine forest
-  are all a walk (or a ride) away. Rain waters crops; night brings fireflies.</p>`);
+  <p>You start with a farmhouse, a little field, two hens and a sheep.
+  Grow crops → sell to the merchant trucks at the station → build a coop,
+  then a mill (press B; the crew builds while you farm) → craft finished
+  goods (milk + salt = cheese 🧀, flour + egg + sugar + milk = cake 🍰,
+  wool = sweater 🧥) → buy livestock and land, hire workers, tame the pony
+  with carrots. The whole island is walkable from day one: waterfall, hot
+  spring, lighthouse, orchard and pine forest are all a walk (or a ride)
+  away. Rain waters crops; night brings fireflies.</p>`);
 }
 
 // ------------------------------------------------------------------ build mode
@@ -719,12 +894,17 @@ function refreshGhost() {
 }
 function ghostOk(type, tx, ty) {
   const { w, h } = ghostSize(type);
+  let hMin = 99, hMax = -99;
   for (let y = ty; y < ty + h; y++) for (let x = tx; x < tx + w; x++) {
     if (x < 1 || y < 1 || x >= MW - 1 || y >= MH - 1) return false;
     const t = G.world.tiles[y * MW + x];
     if (t === T.WATER || t === T.SOIL || t === T.SOIL_WET) return false;
     if (type !== 'road' && (t === T.ROAD || t === T.BRIDGE)) return false;
+    const th = tileHeight(G.world, x, y);
+    hMin = Math.min(hMin, th); hMax = Math.max(hMax, th);
   }
+  // buildings need a level terrace, not a hillside (roads may climb)
+  if (type !== 'road' && type !== 'fence' && hMax - hMin > 0.55) return false;
   for (const b of G.world.buildings) {
     const bs = buildingStyle(b.type);
     if (tx < b.tx + (b.w || bs.w) && tx + w > b.tx && ty < b.ty + (b.h || bs.h) && ty + h > b.ty) return false;
@@ -744,9 +924,15 @@ function placeBuilding() {
     burst(g.tx * TILE + 20, g.ty * TILE + 10, '🛣️'); sfx.thud();
   } else {
     const { w, h } = ghostSize(g.type);
-    G.world.buildings.push({ type: g.type, tx: g.tx, ty: g.ty, x: g.tx * TILE, y: g.ty * TILE,
-      w, h, owned: true, queue: [], done: [], level: 1, buildT: 1, smoke: 0 });
-    sfx.thud(); toast(`🔨 Construction crew started on the ${st.name}! (${st.buildSec}s)`);
+    const site = { type: g.type, tx: g.tx, ty: g.ty, x: g.tx * TILE, y: g.ty * TILE,
+      w, h, owned: true, queue: [], done: [], level: 1, buildT: 1, smoke: 0 };
+    G.world.buildings.push(site);
+    // The construction crew shows up and hammers until it is done.
+    if (st.buildSec >= 8) {
+      G.crew.push({ x: site.x + 14, y: site.y + h * TILE - 6, phase: Math.random() * 6, site });
+      G.crew.push({ x: site.x + w * TILE - 14, y: site.y + h * TILE - 2, phase: Math.random() * 6, site });
+    }
+    sfx.thud(); toast(`🔨 Construction crew started on the ${st.name}! Foundation → frame → roof (${st.buildSec}s)`);
     if (g.type === 'fence' || g.type === 'lamp' || g.type === 'flowerbed') { /* decor stays selected */ }
     else { G.buildSel = null; G.buildGhost = null; }
   }
@@ -795,7 +981,9 @@ canvas.addEventListener('click', e => {
   if (G.buildSel) { placeBuilding(); return; }
   if (G.mode === 'preview') {
     G.waypoint = { x: w.x, y: w.y };
-    G.clickTarget = { x: w.x, y: w.y, onArrive: () => { const n = findNear(); if (n) n.act(); } };
+    G.clickTarget = { x: w.x, y: w.y,
+      path: findPath(G.player.x, G.player.y, w.x, w.y),
+      onArrive: () => { const n = findNear(); if (n) n.act(); } };
     burst(w.x, w.y - 6, '👣');
   }
 });
@@ -808,7 +996,8 @@ $('minimap').addEventListener('click', e => {
   const wx = (e.clientX - r.left) / r.width * MW * TILE;
   const wy = (e.clientY - r.top) / r.height * MH * TILE;
   G.waypoint = { x: wx, y: wy };
-  if (G.mode === 'preview') G.clickTarget = { x: wx, y: wy };
+  if (G.mode === 'preview') G.clickTarget = { x: wx, y: wy,
+    path: findPath(G.player.x, G.player.y, wx, wy) };
   toast('🚩 Waypoint set — follow the dashed route!');
 });
 const SEED_KEYS = ['wheat', 'carrot', 'strawberry', 'pumpkin', 'sugarcane', 'cotton'];
@@ -888,8 +1077,11 @@ function updateTooltip(e, w) {
 // ------------------------------------------------------------------ save / load
 function saveGame() {
   try { localStorage.setItem('petal-isle-save', JSON.stringify({
+    v: 2,   // v2: humble start — functional buildings are player-built
     coins: G.coins, inv: G.inv, day: G.day, questIdx: G.questIdx, stats: G.stats,
     px: G.player.x, py: G.player.y,
+    animals: G.world.animals.filter(a => a.owned).map(a => a.kind),
+    horseTamed: !!(G.horse && G.horse.tamed),
     // player-made changes to the island (older saves simply lack these)
     buildings: G.world.buildings.filter(b => b.owned)
       .map(b => ({ type: b.type, tx: b.tx, ty: b.ty, w: b.w, h: b.h, level: b.level })),
@@ -902,6 +1094,7 @@ function loadGame() {
   try {
     const s = JSON.parse(localStorage.getItem('petal-isle-save') || 'null');
     if (!s) return;
+    if (!s.v) G.migrated = true;   // pre-v2 save: island now starts humble
     G.coins = s.coins ?? G.coins; G.inv = s.inv || G.inv; G.day = s.day || 1;
     G.questIdx = s.questIdx || 0; G.stats = { ...G.stats, ...(s.stats || {}) };
     if (s.px) { G.player.x = s.px; G.player.y = s.py; G.cam.x = s.px; G.cam.y = s.py; }
@@ -926,6 +1119,14 @@ function loadGame() {
       }
     }
     if (G.pavedRoads.length || (s.plots || []).length) invalidateGround();
+    // Restore the herd you bought/bred (starter hens+sheep already exist;
+    // only the extra animals beyond those three are re-spawned).
+    const savedKinds = s.animals || [];
+    const starter = ['chicken', 'chicken', 'sheep'];
+    for (const k of starter) { const i = savedKinds.indexOf(k); if (i >= 0) savedKinds.splice(i, 1); }
+    savedKinds.forEach((kind, i) => spawnAnimal(kind,
+      (14 + (i % 6)) * TILE + 20, (21 + Math.floor(i / 6) % 4) * TILE + 20, true));
+    if (s.horseTamed && G.horse) { G.horse.tamed = true; G.horse.wild = false; }
     (s.workers || []).forEach((role, i) => G.workers.push({
       x: G.player.x + 40 + i * 26, y: G.player.y + 20, icon: '👷',
       role: WORKER_ROLES[role] ? role : 'harvest',
@@ -940,6 +1141,7 @@ function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000); last = now;
   if (G.started) {
     G.time += dt;
+    if (G.player.actionT > 0) G.player.actionT -= dt;
     updateTime(dt); updatePlayer(dt); updateCrops(dt); updateAnimals(dt);
     updateBuildings(dt); updateMerchant(dt); updateWorkers(dt);
     for (const o of G.world.objects) o.shake = Math.max(0, o.shake - dt * 2.4);
@@ -971,7 +1173,9 @@ $('btnPlay').onclick = () => {
   G.cam.zoom = 1.18; G.cam.x = G.player.x; G.cam.y = G.player.y;
   refreshHotbar(); refreshHud(); updateQuestBox();
   sfx.fanfare();
-  toast('🌸 Welcome to Petal Isle! Follow the dashed route to Mayor Momo.', 5);
+  toast(G.migrated
+    ? '🌸 Island updated: workshops are now yours to build (B)! Your coins, goods and buildings were kept.'
+    : '🌸 Welcome to Petal Isle! A farmhouse, a little field, two hens — follow the dashed route to Mayor Momo.', 6);
 };
 $('btnHow').onclick = () => { $('menu').classList.add('hidden'); $('hud').classList.remove('hidden');
   G.started = true; G.cam.zoom = 1.18; refreshHotbar(); updateQuestBox(); openHelp(); };
@@ -980,26 +1184,54 @@ $('btnHow').onclick = () => { $('menu').classList.add('hidden'); $('hud').classL
 window.PETAL = G;
 window.PETAL_START = () => $('btnPlay').click();
 
-// Demo scenes (?scene=farm|village|station|island): auto-start and stage the
-// island at its best — used for screenshots and quick visual checks.
+// Demo scenes (?scene=start|farm|village|station|island): auto-start and
+// stage the island — used for screenshots and quick visual checks.
+// 'start' is the true humble opening; the others stage a farm the player
+// has built up (coop + mill done, barn under construction with its crew).
 const scene = new URLSearchParams(location.search).get('scene');
 if (scene) {
+  localStorage.removeItem('petal-isle-save');
   $('btnPlay').click();
-  G.coins = 1280; G.inv = { wheat: 14, carrot: 9, strawberry: 8, milk: 7, egg: 11, wool: 6,
-    wood: 24, stone: 16, salt: 4, flour: 5, sugar: 4, cheese: 3, cake: 2, sweater: 2, honey: 3, fish: 4 };
-  for (const c of G.crops.values()) { c.growth = Math.min(1, c.growth + 0.55); c.wet = true; }
-  G.workers.push({ x: 13 * TILE, y: 29 * TILE, icon: '👷', role: 'harvest', phase: 1, t: 0, target: null, moving: false });
-  const mill = G.world.buildings.find(b => b.type === 'mill');
-  if (mill) { mill.queue.push({ out: 'flour', t: 6, total: 14 }); mill.done.push('sugar'); }
+  if (scene !== 'start') {
+    G.coins = 1280; G.inv = { wheat: 14, carrot: 9, strawberry: 8, milk: 7, egg: 11, wool: 6,
+      wood: 24, stone: 16, salt: 4, flour: 5, sugar: 4, cheese: 3, cake: 2, sweater: 2, honey: 3, fish: 4 };
+    for (const c of G.crops.values()) { c.growth = Math.min(1, c.growth + 0.55); c.wet = true; }
+    G.workers.push({ x: 13 * TILE, y: 29 * TILE, icon: '👷', role: 'harvest', phase: 1, t: 0, target: null, moving: false });
+    const stageB = (type, tx, ty, buildT = 0) => {
+      const st = BUILDINGS[type];
+      const b = { type, tx, ty, x: tx * TILE, y: ty * TILE, w: st.w, h: st.h,
+        owned: true, queue: [], done: [], level: 1, buildT, smoke: 0 };
+      G.world.buildings.push(b);
+      if (buildT > 0) {
+        G.crew.push({ x: b.x + 14, y: b.y + st.h * TILE - 6, phase: 1, site: b });
+        G.crew.push({ x: b.x + st.w * TILE - 14, y: b.y + st.h * TILE - 2, phase: 3, site: b });
+      }
+      return b;
+    };
+    stageB('coop', 22, 27);
+    const mill = stageB('mill', 22, 31);
+    mill.queue.push({ out: 'flour', t: 6, total: 14 }); mill.done.push('sugar');
+    stageB('barn', 11, 17, 0.45);                    // crew mid-build
+    stageB('warehouse', 44, 30);
+    spawnAnimal('cow', 16 * TILE, 21 * TILE, true);
+    spawnAnimal('sheep', 18 * TILE, 22 * TILE, true);
+    spawnAnimal('chicken', 23 * TILE, 29.6 * TILE, true);
+    spawnAnimal('pig', 20 * TILE, 22.5 * TILE, true);
+    G.questIdx = 4;                                  // "Build a Mill" era
+  }
+  if (scene === 'action') { setAction('work', 999); G.player.dir = 0; }
   const stage = {
-    farm:    { x: 16 * TILE, y: 28 * TILE, zoom: 1.22 },
+    start:   { x: 15.5 * TILE, y: 28.5 * TILE, zoom: 1.18 },
+    action:  { x: 15.5 * TILE, y: 28.5 * TILE, zoom: 1.35 },
+    hill:    { x: 33 * TILE, y: 11 * TILE, zoom: 1.05 },
+    farm:    { x: 17.5 * TILE, y: 25.5 * TILE, zoom: 0.94 },
     village: { x: 33.6 * TILE, y: 34.2 * TILE, zoom: 1.08 },
     station: { x: 48.6 * TILE, y: 41 * TILE, zoom: 1.12 },
     island:  { x: 36 * TILE, y: 27 * TILE, zoom: 0.46 },
-  }[scene] || { x: 20 * TILE, y: 29 * TILE, zoom: 1.18 };
+  }[scene] || { x: 16.5 * TILE, y: 28.5 * TILE, zoom: 1.18 };
   G.player.x = stage.x; G.player.y = stage.y;
   G.cam.x = stage.x; G.cam.y = stage.y; G.cam.zoom = stage.zoom;
-  G.waypoint = { x: 52 * TILE, y: 39 * TILE };
+  G.waypoint = scene === 'start' ? { x: 35 * TILE, y: 32 * TILE } : { x: 52 * TILE, y: 39 * TILE };
   if (scene === 'station' || scene === 'island') {
     G.merchant.present = true; G.merchant.kind = 'finished';
     G.merchant.name = 'Lady Vesper'; G.merchant.stayT = 72;
