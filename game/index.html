@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Petal Isle Farm — a tiny open-world island farm</title>
+<meta name="description" content="Farm, fish, raise animals, tame a pony, run workshops, trade with merchants and build anywhere on one pastel island.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="wrap">
+  <canvas id="game" width="1280" height="720"></canvas>
+
+  <div id="hud" class="hidden">
+    <div id="topbar">
+      <div class="pill" id="coins" title="Coins">🪙 0</div>
+      <div class="pill" id="clock" title="Time of day">☀️ Day 1 · 08:00</div>
+      <div class="pill" id="weather" title="Weather">🌤️ Sunny</div>
+      <div class="pill" id="mode" title="Control mode (Tab)">🎮 Walk mode</div>
+      <div class="pill warn hidden" id="merchantAlert"></div>
+    </div>
+    <div id="questBox">
+      <div id="questTitle">📌 Quest</div>
+      <div id="questText">Talk to Mayor Momo in the village.</div>
+      <div id="questProg"></div>
+    </div>
+    <canvas id="minimap" width="220" height="165" title="Minimap — click to set a waypoint"></canvas>
+    <div id="hotbar"></div>
+    <div id="hint">WASD move · Shift run · E interact · Tab preview/click-to-move · Wheel zoom · B build · I backpack · H help</div>
+    <div id="toast" class="hidden"></div>
+    <div id="tooltip" class="hidden"></div>
+  </div>
+
+  <div id="menu">
+    <div id="menuCard">
+      <h1>🌸 Petal Isle Farm 🌸</h1>
+      <p class="sub">A tiny open-world island: farm, fish, raise animals, tame a horse,
+      run little factories, trade with visiting merchants and build wherever you like.</p>
+      <div id="menuBtns">
+        <button id="btnPlay">▶ Start farming</button>
+        <button id="btnHow">❓ How to play</button>
+      </div>
+      <p class="tiny">Keyboard + mouse · works fully offline · progress saves in your browser</p>
+    </div>
+  </div>
+
+  <div id="panel" class="hidden"></div>
+  <div id="buildbar" class="hidden"></div>
+</div>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
