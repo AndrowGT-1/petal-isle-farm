@@ -55,10 +55,20 @@ export function buildWorld() {
   rect(46, 34, 12, 5, T.PLAZA);          // station yard
   rect(12, 44, 8, 3, T.SALT);            // salt pans by the beach
   // Main routes: farm -> village -> station, village -> lighthouse, farm -> beach.
-  roadH(18, 52, 33); roadV(12, 33, 35); roadV(33, 45, 20); roadH(20, 35, 45);
-  roadV(33, 40, 52); roadH(35, 46, 14); roadV(8, 14, 35);
-  for (let i = 0; i < 260; i++) { const x = 5 + Math.floor(rnd() * 62), y = 5 + Math.floor(rnd() * 44);
-    if (at(x, y) === T.GRASS || at(x, y) === T.GRASS2) set(x, y, T.FLOWER); }
+  // Roads stay on the flat (level 0): the north road ends at the foot of
+  // the windmill ramp, and the east-west road runs along the terrace foot.
+  roadH(18, 52, 33); roadV(15, 33, 35); roadV(33, 45, 20); roadH(20, 35, 45);
+  roadV(33, 40, 52); roadH(35, 46, 14);
+  // Flower meadows grow as islands, not uniform scatter: a handful of
+  // drifts with quiet grass between them (terrain study §1.6).
+  for (let i = 0; i < 16; i++) {
+    const cx = 6 + Math.floor(rnd() * 58), cy = 6 + Math.floor(rnd() * 40);
+    const r = 1 + rnd() * 1.6;
+    for (let y = Math.floor(cy - r); y <= cy + r; y++)
+      for (let x = Math.floor(cx - r); x <= cx + r; x++)
+        if (Math.hypot(x - cx, y - cy) < r && rnd() < 0.75 &&
+            (at(x, y) === T.GRASS || at(x, y) === T.GRASS2)) set(x, y, T.FLOWER);
+  }
 
   const objects = [];   // trees, rocks, decorations: {kind,x,y,hp}
   const addObj = (kind, x, y) => objects.push({ kind, x: x * TILE + TILE / 2, y: y * TILE + TILE / 2, tx: x, ty: y, hp: 3, shake: 0 });
@@ -74,21 +84,44 @@ export function buildWorld() {
     if (free(x, y)) addObj(['apple', 'peach', 'pear', 'apple'][(gx + gy) % 4], x, y);
   }
   for (let i = 0; i < 6; i++) { const x = 23 + Math.floor(rnd() * 14), y = 7 + Math.floor(rnd() * 8); if (free(x, y)) addObj(pick(['sakura', 'sakura', 'apple']), x, y); }
-  for (let i = 0; i < 230; i++) { const x = 5 + Math.floor(rnd() * 62), y = 5 + Math.floor(rnd() * 44);
-    if (free(x, y)) addObj(pick(['tree', 'tree', 'sakura', 'rock', 'bush', 'bush', 'bush', 'mushroom', 'tuft']), x, y); }
-  for (let i = 0; i < 9; i++) { const x = 38 + Math.floor(rnd() * 16), y = 17 + Math.floor(rnd() * 11); if (free(x, y)) addObj('beehive', x, y); }
+  // Wild trees grow in groves with meadow gaps between them, never as an
+  // even sprinkle (terrain study: detail in islands, quiet between).
+  for (let g = 0; g < 26; g++) {
+    const cx = 6 + rnd() * 58, cy = 6 + rnd() * 40;
+    const kinds = pick([['tree', 'tree', 'bush'], ['sakura', 'sakura', 'bush'],
+      ['tree', 'rock', 'mushroom'], ['bush', 'bush', 'tuft'], ['tree', 'tree', 'tree']]);
+    const n = 2 + Math.floor(rnd() * 4);
+    for (let i = 0; i < n; i++) {
+      const x = Math.round(cx + (rnd() - 0.5) * 5), y = Math.round(cy + (rnd() - 0.5) * 4);
+      if (free(x, y)) addObj(pick(kinds), x, y);
+    }
+  }
+  for (let i = 0; i < 5; i++) { const x = 38 + Math.floor(rnd() * 16), y = 17 + Math.floor(rnd() * 11); if (free(x, y)) addObj('beehive', x, y); }
   // Ground clutter: flower clumps, lavender, sunflowers, barrels, hay, crates,
   // lamps, stumps and signs — pure decoration, walk-through, no interaction.
-  const clutter = ['flowers', 'flowers', 'flowers', 'flowers', 'lavender', 'sunflower', 'tuft', 'tuft', 'tuft',
-    'barrel', 'hay', 'lamp', 'stump', 'pumpkins', 'trough', 'flowers'];
-  for (let i = 0; i < 420; i++) { const x = 5 + Math.floor(rnd() * 62), y = 5 + Math.floor(rnd() * 44);
-    if (free(x, y)) addObj(pick(clutter), x, y); }
+  // Themed islands instead of uniform scatter: a flower drift here, farm
+  // clutter there, quiet grass in between. free() keeps it off roads/fields.
+  const island = (cx, cy, kinds, n, spread = 3.4) => {
+    for (let i = 0; i < n; i++) {
+      const x = Math.round(cx + (rnd() - 0.5) * spread), y = Math.round(cy + (rnd() - 0.5) * spread * 0.8);
+      if (free(x, y)) addObj(pick(kinds), x, y);
+    }
+  };
+  for (let i = 0; i < 30; i++)
+    island(6 + rnd() * 58, 6 + rnd() * 40,
+      pick([['flowers', 'flowers', 'tuft'], ['lavender', 'flowers', 'tuft'],
+            ['sunflower', 'flowers'], ['tuft', 'tuft', 'mushroom'], ['flowers', 'lavender']]),
+      3 + Math.floor(rnd() * 4));
   // Extra clutter hugging the farm, village and station so built-up areas
   // read as lived-in rather than empty lawns between buildings.
-  for (let i = 0; i < 90; i++) { const x = 8 + Math.floor(rnd() * 20), y = 15 + Math.floor(rnd() * 27);
-    if (free(x, y)) addObj(pick(clutter), x, y); }
-  for (let i = 0; i < 70; i++) { const x = 28 + Math.floor(rnd() * 30), y = 22 + Math.floor(rnd() * 20);
-    if (free(x, y)) addObj(pick(clutter), x, y); }
+  for (let i = 0; i < 12; i++)
+    island(9 + rnd() * 18, 18 + rnd() * 22,
+      pick([['barrel', 'hay', 'pumpkins'], ['lamp', 'flowers'], ['hay', 'trough', 'barrel'],
+            ['flowers', 'flowers', 'lamp']]), 3 + Math.floor(rnd() * 3), 3);
+  for (let i = 0; i < 10; i++)
+    island(29 + rnd() * 28, 24 + rnd() * 16,
+      pick([['lamp', 'flowers'], ['barrel', 'pumpkins'], ['flowers', 'lavender', 'lamp'],
+            ['hay', 'barrel']]), 3 + Math.floor(rnd() * 3), 3);
   // Bamboo + sakura grove around the hot spring, palms of colour by the beach.
   for (let i = 0; i < 16; i++) { const x = 42 + Math.floor(rnd() * 11), y = 9 + Math.floor(rnd() * 9);
     if (free(x, y)) addObj(pick(['bamboo', 'bamboo', 'sakura']), x, y); }
@@ -154,62 +187,109 @@ export function buildWorld() {
     { name: 'Orchard', x: 30, y: 11 }, { name: 'Pine Forest', x: 13, y: 12 },
   ];
 
-  // Terrain height (in "storeys", ~13px visual lift each): rolling hills
-  // under the pine forest, windmill and lighthouse, a raised orchard and
-  // hot-spring terrace, waterfall cliffs, and a low beach. Farm, village,
-  // station, fields and roads stay flat terraces so buildings sit level;
-  // slopes between are walkable, steep steps act as cliffs.
+  // Terrain height in storeys (render.js lifts each storey ~27px): flat
+  // island, three terrace masses, water one storey below the shore.
+  // Farm, village, station, fields and roads stay level 0; cliffs block,
+  // ramps climb, and the whole island stays reachable from day one.
   const heights = new Float32Array(MW * MH);
-  const hill = (cx, cy, r, h) => {
+  // Discrete terraces, not a continuous heightfield (terrain study P0-1):
+  // integer levels 0/1/2, a few large connected masses, most of the island
+  // flat. A blob stamps one level inside a wobbly ellipse outline.
+  const blob = (cx, cy, rx, ry, level) => {
     for (let y = 0; y < MH; y++) for (let x = 0; x < MW; x++) {
-      const d = Math.hypot(x - cx, (y - cy) * 1.25) / r;
-      if (d < 1) heights[y * MW + x] += h * (Math.cos(d * Math.PI) * 0.5 + 0.5);
-    }
-  };
-  hill(13, 11, 13, 1.55);   // pine forest hill — broad and rolling
-  hill(35, 7, 11, 1.7);     // windmill hill
-  hill(63, 12, 10, 2.1);    // lighthouse headland
-  hill(57, 4, 9, 2.0);      // waterfall cliffs
-  hill(46, 13, 9, 0.95);    // hot spring terrace
-  hill(29, 10, 11, 0.75);   // orchard slope
-  hill(20, 20, 10, 0.45);   // gentle pasture rise
-  hill(58, 26, 11, 0.65);   // east meadow rise
-  hill(24, 40, 12, 0.35);   // soft southern swell toward the beach
-  // Smooth the heightfield hard: neighbouring tiles differ by a whisper,
-  // so slopes render as continuous grassy banks, never stair steps.
-  for (let pass = 0; pass < 7; pass++) {
-    const src = Float32Array.from(heights);
-    for (let y = 0; y < MH; y++) for (let x = 0; x < MW; x++) {
-      let sum = 0, n = 0;
-      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-        const nx = x + dx, ny = y + dy;
-        if (nx < 0 || ny < 0 || nx >= MW || ny >= MH) continue;
-        sum += src[ny * MW + nx]; n++;
+      const dx = (x - cx) / rx, dy = (y - cy) / ry;
+      const wob = Math.sin(Math.atan2(dy, dx) * 3 + cx * 1.7) * 0.07
+                + Math.cos(Math.atan2(dy, dx) * 5 + cy) * 0.04;
+      if (dx * dx + dy * dy < 1 + wob) {
+        heights[y * MW + x] = Math.max(heights[y * MW + x], level);
+        // A headland is grass to the cliff edge, not a sand shelf: shore
+        // sand inside a terrace mass becomes plateau grass (the lighthouse
+        // and waterfall knolls sit on the island's sandy rim).
+        if (at(x, y) === T.SAND) set(x, y, T.GRASS);
       }
-      heights[y * MW + x] = src[y * MW + x] * 0.45 + (sum / n) * 0.55;
     }
-  }
-  // Built-up terraces ease down to level with a soft rim (no hard shelf),
-  // roads keep most of the slope they cross so they flow over the hills,
-  // and the shore shelves gently into the sea.
-  const terrace = (x, y, x0, x1, y0, y1) => {
-    const dx = Math.max(x0 - x, 0, x - x1), dy = Math.max(y0 - y, 0, y - y1);
-    const d = Math.hypot(dx, dy);
-    return d >= 5 ? 1 : 0.08 + 0.92 * (d / 5) * (d / 5);
   };
+  // Three terrace masses; everything else is the flat the farm, village,
+  // station, fields and roads live on (level 0), water one level below.
+  // North highland: pine forest + orchard + windmill + hot-spring terrace,
+  // one connected mass with two level-2 knolls (pine crest, windmill).
+  blob(14, 11, 10, 7, 1);   blob(24, 9, 8, 5, 1);
+  blob(35, 8, 7, 5, 1);     blob(46, 13, 6, 4.5, 1);
+  blob(13, 10, 5.5, 3.5, 2); blob(35, 7, 3.5, 2.5, 2);
+  // Waterfall cliff: a level-1 shelf west of the lake, level 2 behind it,
+  // so the falls pour over a real cliff face into the water.
+  blob(57, 6, 7.5, 4.5, 1); blob(57, 4, 5, 2.2, 2);
+  // Lighthouse headland on the east shore, level 2 under the tower.
+  blob(63, 13, 6, 5, 1);    blob(63, 12, 3, 2.5, 2);
+  // No smoothing: neighbouring tiles differ by exactly one level at a
+  // cliff, or not at all. The contour is the shape; ramps (below) are the
+  // only way up, and every mass keeps flat ground around its foot.
+  // Carve the flat back out: water sits one level below the shore, and
+  // sand, roads, plaza, fields, salt pans and the built-up zones are
+  // always level 0 so buildings sit level and routes never climb a cliff.
+  const flatZone = (x, y) =>
+    (x >= 5 && x <= 28 && y >= 20 && y <= 36) ||    // farm + pasture
+    (x >= 27 && x <= 43 && y >= 24 && y <= 40) ||   // village
+    (x >= 43 && x <= 61 && y >= 28 && y <= 42) ||   // station yard
+    y >= 42;                                        // beach + salt pans
   for (let y = 0; y < MH; y++) for (let x = 0; x < MW; x++) {
     const t = at(x, y), i = y * MW + x;
-    if (t === T.WATER) heights[i] = -0.7;
-    else if (t === T.SAND) heights[i] = Math.min(heights[i], -0.22);
-    else if ([T.PLAZA, T.SOIL, T.SOIL_WET, T.SALT].includes(t)) heights[i] *= 0.25;
-    else if ([T.ROAD, T.BRIDGE, T.STONE_ROAD].includes(t)) heights[i] *= 0.8;
-    heights[i] *= Math.min(
-      terrace(x, y, 7, 27, 22, 34),    // farm
-      terrace(x, y, 28, 42, 25, 38),   // village
-      terrace(x, y, 43, 60, 29, 41));  // station
+    if (t === T.WATER) heights[i] = -1;
+    else if (t === T.SAND || flatZone(x, y) ||
+             [T.PLAZA, T.SOIL, T.SOIL_WET, T.SALT, T.ROAD, T.BRIDGE, T.STONE_ROAD].includes(t))
+      heights[i] = 0;
+  }
+  // Contour cleanup: ellipse rasterisation leaves single-tile spurs and
+  // notches that read as glitches in the cliff line. A grass tile whose
+  // neighbours mostly sit below it drops to their level; a notch mostly
+  // surrounded by higher ground rises to meet it. Carved flat stays flat.
+  for (let pass = 0; pass < 2; pass++) {
+    const src = Float32Array.from(heights);
+    for (let y = 1; y < MH - 1; y++) for (let x = 1; x < MW - 1; x++) {
+      const t = at(x, y);
+      if (t !== T.GRASS && t !== T.GRASS2 && t !== T.FLOWER) continue;
+      if (flatZone(x, y)) continue;
+      const h = src[y * MW + x];
+      const ns = [src[y * MW + x - 1], src[y * MW + x + 1],
+                  src[(y - 1) * MW + x], src[(y + 1) * MW + x]];
+      const below = ns.filter(n => n < h).length;
+      const above = ns.filter(n => n > h).length;
+      if (h >= 1 && below >= 3) heights[y * MW + x] = Math.max(...ns);
+      else if (above >= 3) heights[y * MW + x] = Math.min(...ns.filter(n => n > h));
+    }
+  }
+  // Ramps: the walkable way onto each terrace (whole island reachable, no
+  // unlock gates). A ramp tile stores the half level between its low and
+  // high neighbours, so the existing step rules (block > 0.55, pathfind
+  // > 0.55) pass ramps and stop at cliffs. ramps[] codes the uphill
+  // direction: 1 = north, 2 = south, 3 = west, 4 = east.
+  const ramps = new Int8Array(MW * MH);
+  const RAMP_DIR = { N: [0, -1, 1], S: [0, 1, 2], W: [-1, 0, 3], E: [1, 0, 4] };
+  const rampList = [
+    [14, 18, 'N'], [28, 14, 'N'], [35, 13, 'N'], [46, 17, 'N'],  // north highland foot
+    [13, 14, 'N'], [35, 10, 'N'],                                // up to the level-2 knolls
+    [14, 5, 'S'], [32, 4, 'S'],                                  // down to the north shore strip
+    [50, 6, 'E'], [52, 4, 'E'],                                  // waterfall cliff
+    [63, 18, 'N'], [63, 15, 'N'],                                // lighthouse headland
+  ];
+  for (const [x, y, d] of rampList) {
+    const [dx, dy, code] = RAMP_DIR[d];
+    const hi = heights[(y + dy) * MW + (x + dx)];
+    const lo = heights[(y - dy) * MW + (x - dx)];
+    heights[y * MW + x] = (hi + lo) / 2;
+    ramps[y * MW + x] = code;
+    // Keep the ramp and its two mouths clear of trees and clutter so the
+    // entrance always reads and never blocks (landmarks stay).
+    for (let k = -1; k <= 1; k++) {
+      const tx = x + dx * k, ty = y + dy * k;
+      for (let i = objects.length - 1; i >= 0; i--)
+        if (objects[i].tx === tx && objects[i].ty === ty &&
+            !['windmill', 'lighthouse', 'waterfall', 'hotspring'].includes(objects[i].kind))
+          objects.splice(i, 1);
+    }
   }
 
-  return { tiles, heights, objects, buildings, animals, npcs, landmarks };
+  return { tiles, heights, ramps, objects, buildings, animals, npcs, landmarks };
 }
 
 export function tileAt(world, px, py) {
@@ -219,16 +299,24 @@ export function tileAt(world, px, py) {
 }
 export function walkable(world, px, py) { return tileAt(world, px, py) !== T.WATER; }
 
-// Smooth terrain height at a world position (bilinear over tile heights).
+// Terrain height at a world position. Terraces are flat, so the height is
+// the tile's level; only inside a ramp tile does it slope between the low
+// and high mouths. That keeps feet planted on plateau tops and cliff feet
+// alike, with a smooth climb exactly where the ramp is drawn.
 export function heightAt(world, px, py) {
   if (!world.heights) return 0;
-  const fx = Math.max(0, Math.min(MW - 1.001, px / TILE - 0.5));
-  const fy = Math.max(0, Math.min(MH - 1.001, py / TILE - 0.5));
-  const x0 = Math.floor(fx), y0 = Math.floor(fy);
-  const tx = fx - x0, ty = fy - y0;
-  const h = (x, y) => world.heights[Math.min(MH - 1, y) * MW + Math.min(MW - 1, x)];
-  return (h(x0, y0) * (1 - tx) + h(x0 + 1, y0) * tx) * (1 - ty)
-       + (h(x0, y0 + 1) * (1 - tx) + h(x0 + 1, y0 + 1) * tx) * ty;
+  const tx = Math.max(0, Math.min(MW - 1, Math.floor(px / TILE)));
+  const ty = Math.max(0, Math.min(MH - 1, Math.floor(py / TILE)));
+  const mid = world.heights[ty * MW + tx];
+  const code = world.ramps ? world.ramps[ty * MW + tx] : 0;
+  if (!code) return mid;
+  const fx = px / TILE - tx, fy = py / TILE - ty;   // 0..1 inside the tile
+  const t = code === 1 ? 1 - fy : code === 2 ? fy : code === 3 ? 1 - fx : fx;
+  return mid - 0.5 + t;   // low mouth = mid-0.5, high mouth = mid+0.5
+}
+export function rampAt(world, tx, ty) {
+  if (!world.ramps || tx < 0 || ty < 0 || tx >= MW || ty >= MH) return 0;
+  return world.ramps[ty * MW + tx];
 }
 export function tileHeight(world, tx, ty) {
   if (!world.heights || tx < 0 || ty < 0 || tx >= MW || ty >= MH) return 0;

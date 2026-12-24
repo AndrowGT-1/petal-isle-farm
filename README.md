@@ -7,8 +7,10 @@ trucks at the station, then place a chicken coop, a mill and further
 workshops (dairy, bakery, textile, jam shop) anywhere green while the
 construction crew builds them stage by stage. Buy livestock and dashed
 land plots, hire workers and assign them jobs, tame and ride the wild
-pony, fish, and explore rolling hills, cliffs and terraces — the whole
-island is walkable from day one, no unlock gates. Buildings, trees,
+pony, fish, and climb the island's terraces — the pine-and-windmill
+highland, the waterfall cliff and the lighthouse headland rise in
+discrete storeys over the flat farm, village and station, joined by
+grass ramps — the whole island is walkable from day one, no unlock gates. Buildings, trees,
 animals and people are hand-painted 2.5D sprites animated with a
 layered-part skeletal rig (striding legs, swinging arms, grazing heads,
 wagging tails); terrain, water and crops are drawn in code. Walls,
@@ -30,7 +32,7 @@ craft in batches with +/− quantity. Press E at the station for the
 merchant timetable, and on a dashed land plot to buy and till it.
 Click the minimap to set a waypoint and follow the dashed route.
 
-Demo scenes for screenshots: `index.html?scene=start|farm|village|station|hill|action|island`
+Demo scenes for screenshots: `index.html?scene=start|farm|village|station|hill|terrace|headland|shore|action|island`
 (`start` is the true humble opening; the others stage a built-up farm).
 
 ## Layout
@@ -45,7 +47,7 @@ Demo scenes for screenshots: `index.html?scene=start|farm|village|station|hill|a
   every sprite has a code-drawn fallback while it loads
 - `main.ts` — make.fun hand-in program (copies game/ + screenshots/, writes dossier.json)
 - `vendor/makefun-game.ts` — make.fun kit library, unchanged
-- `screenshots/` — 4 real renders of the game
+- `screenshots/` — real renders of the game
 
 Sprites are local files and audio is synthesized; the game makes no
 network requests. Progress saves in the browser.

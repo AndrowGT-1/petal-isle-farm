@@ -9,7 +9,7 @@
 // never shows a blank if an image is still loading. Ground, water, crops,
 // waterfall, hot spring and pier stay code-drawn with layered texture.
 
-import { TILE, MW, MH, T, heightAt, tileHeight } from './world.js';
+import { TILE, MW, MH, T, heightAt, tileHeight, rampAt } from './world.js';
 import { BUILDINGS, CROPS, ITEMS } from './data.js';
 
 // Vertical squash that fakes the oblique camera. main.js screenToWorld uses
@@ -17,9 +17,13 @@ import { BUILDINGS, CROPS, ITEMS } from './data.js';
 export const SQUASH = 0.84;
 
 // Visual lift per terrain storey. Logical positions never change; things
-// on hills are simply drawn higher, with cliff faces where ground drops.
-export const ELEV = 10;
-export function elevAt(G, x, y) { return heightAt(G.world, x, y) * ELEV; }
+// on a terrace are simply drawn higher, with a cliff face where the
+// ground drops a level. 27px against a 40px tile makes one storey read
+// at a glance without swallowing the flat at the terrace foot.
+export const ELEV = 27;
+// Sprite lift, clamped so things at the water's edge (waterfall, pier, a
+// swimming duck) sit in the shallows instead of sinking a full storey.
+export function elevAt(G, x, y) { return Math.max(-0.35, heightAt(G.world, x, y)) * ELEV; }
 
 // ------------------------------------------------------------ sprite art
 // Local PNG sprites (relative paths, so file:// works offline). Loading is
@@ -234,12 +238,24 @@ function drawAnimalRig(ctx, a, x, baseY, h, t, moving, flip) {
   return true;
 }
 
-// Concept-art meadow: saturated spring green with warm sunlit patches and
-// cooler shaded hollows, blended in big soft drifts (see the ground cache
-// overlay) rather than per-tile checker tones.
-const GRASS_TONES = ['#7cc75e', '#8ad06a', '#74bd57', '#96d878', '#6fb653', '#84cb66'];
-const SAND_TONES = ['#f6e3b4', '#f2dfae', '#f9eac2'];
-const WATER_TONES = ['#63bce2', '#6abfe4', '#5eb6de', '#71c4e6'];
+// One palette for the whole island (terrain study P0-3/P0-4): every
+// material is a short ramp, dark ends shift cool, light ends shift warm,
+// and the ground stays quieter than the characters and crops on it.
+// One light source, from the upper left: top faces take the base tone,
+// south/east cliff faces step down and cool, north/west rims catch light.
+// Shading is quantized to these steps, never a gradient by height.
+const PAL = {
+  grassDark: '#5f9e63', grassMid: '#82bb6b', grassLight: '#a9d487',
+  grassRim: '#c8eaa6', grassLip: '#4e8657',
+  cliffS: '#9c8288', cliffE: '#7f6874', cliffW: '#b09aa0',
+  strata: '#c0aab0', strataDark: '#6b5462',
+  sand: '#f2dfae', sandDark: '#ecd6a2', sandWet: '#dfc493',
+  road: '#e6d3a4', roadDark: '#cbb27f', plaza: '#ecd9b8',
+  waterDeep: '#4ea6cf', waterMid: '#63bce2', waterShallow: '#a5dff0',
+  soil: '#9c6b3f', soilWet: '#7a4e2c',
+};
+const SAND_TONES = [PAL.sand, PAL.sandDark];
+const WATER_TONES = [PAL.waterMid, PAL.waterDeep];
 
 function rr(ctx, x, y, w, h, r) {
   ctx.beginPath();
@@ -263,6 +279,32 @@ function shadow(ctx, x, y, rx) {
   ctx.beginPath(); ctx.ellipse(x + rx * 0.18, y, rx, rx * 0.34, 0, 0, 6.29); ctx.fill();
 }
 function hash(x, y) { let n = (x * 374761393 + y * 668265263) ^ 0x5bf03635; n = (n ^ (n >> 13)) * 1274126177; return ((n ^ (n >> 16)) >>> 0) / 4294967295; }
+// Smooth low-frequency value noise: tone drifts span many tiles, so the
+// meadow has sunlit and shaded regions instead of a per-tile checker.
+function vnoise(x, y) {
+  const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi;
+  const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+  return (hash(xi, yi) * (1 - u) + hash(xi + 1, yi) * u) * (1 - v)
+       + (hash(xi, yi + 1) * (1 - u) + hash(xi + 1, yi + 1) * u) * v;
+}
+// One texture cluster: a few short strokes that read as a single tuft.
+// Texture is clusters with quiet ground between, never scattered dots.
+function bladeCluster(ctx, x, y, s, seed) {
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 4; i++) {
+    const bx = x + (hash(seed, i) - 0.5) * 11 * s;
+    const bh = (5 + hash(i, seed) * 5) * s;
+    ctx.strokeStyle = i % 2 ? 'rgba(70,130,74,.55)' : 'rgba(52,110,62,.5)';
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(bx, y);
+    ctx.quadraticCurveTo(bx + 1.5 * s, y - bh * 0.6, bx + (hash(seed + i, 3) - 0.3) * 5 * s, y - bh);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(196,234,166,.65)'; ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.moveTo(bx + 2.4 * s, y);
+    ctx.quadraticCurveTo(bx + 3.4 * s, y - bh * 0.5, bx + 4.6 * s, y - bh * 0.82);
+    ctx.stroke();
+  }
+}
 // Darken/lighten a #rrggbb colour by a factor, for roof/wall shading.
 function shade(hex, f) {
   const n = parseInt(hex.slice(1), 16);
@@ -277,6 +319,60 @@ function tileAtXY(G, x, y) {
   return G.world.tiles[y * MW + x];
 }
 const isGrass = t => t === T.GRASS || t === T.GRASS2 || t === T.FLOWER;
+
+// Draw outlines, not cells (terrain study P0-2/P1-2): a tile top is only
+// shaped where its outline runs. Tiles join a group by material class and
+// level; inside a group nothing is drawn between tiles. Convex outline
+// corners round off (one radius everywhere); a corner whose diagonal
+// stays in the group keeps its square shape so the wall below runs
+// straight through instead of leaving a crescent of the lower ground.
+const CORNER_R = 17;
+function matClass(t) {
+  if (t === T.WATER) return 0;
+  if (t === T.SAND) return 1;
+  if (isGrass(t)) return 2;
+  if (t === T.SOIL || t === T.SOIL_WET) return 3;
+  if (t === T.PLAZA) return 4;
+  if (t === T.BRIDGE) return 5;
+  if (t === T.SALT) return 6;
+  return 7;   // road / stone road
+}
+function sameGroup(G, x, y, nx, ny) {
+  if (nx < 0 || ny < 0 || nx >= MW || ny >= MH) return false;
+  return matClass(tileAtXY(G, x, y)) === matClass(tileAtXY(G, nx, ny))
+      && Math.round(tileHeight(G.world, x, y)) === Math.round(tileHeight(G.world, nx, ny))
+      && !rampAt(G.world, x, y) && !rampAt(G.world, nx, ny);
+}
+// Path of one tile top (at px,py, already lifted by the caller) with
+// rounded convex corners. Water and ramps keep square tops: the shore
+// and ramp passes shape those edges instead.
+function tileTopPath(ctx, G, x, y, px, py) {
+  const t = tileAtXY(G, x, y);
+  const round = t !== T.WATER && !rampAt(G.world, x, y);
+  const corner = (dx, dy) => round
+    && !sameGroup(G, x, y, x + dx, y) && !sameGroup(G, x, y, x, y + dy)
+    && !sameGroup(G, x, y, x + dx, y + dy) ? CORNER_R : 0;
+  const rNW = corner(-1, -1), rNE = corner(1, -1), rSE = corner(1, 1), rSW = corner(-1, 1);
+  ctx.beginPath();
+  ctx.moveTo(px + rNW, py);
+  ctx.lineTo(px + TILE - rNE, py); ctx.arcTo(px + TILE, py, px + TILE, py + rNE, rNE);
+  ctx.lineTo(px + TILE, py + TILE - rSE); ctx.arcTo(px + TILE, py + TILE, px + TILE - rSE, py + TILE, rSE);
+  ctx.lineTo(px + rSW, py + TILE); ctx.arcTo(px, py + TILE, px, py + TILE - rSW, rSW);
+  ctx.lineTo(px, py + rNW); ctx.arcTo(px, py, px + rNW, py, rNW);
+  ctx.closePath();
+}
+// Base top colour of a tile, for concave fillets that extend the outline.
+function tileBaseColor(G, x, y) {
+  const t = tileAtXY(G, x, y);
+  if (t === T.WATER) return PAL.waterMid;
+  if (t === T.SAND) return PAL.sand;
+  if (isGrass(t)) return tileHeight(G.world, x, y) >= 1.5 ? PAL.grassLight : PAL.grassMid;
+  if (t === T.SOIL_WET) return PAL.soilWet;
+  if (t === T.SOIL) return PAL.soil;
+  if (t === T.PLAZA) return PAL.plaza;
+  if (t === T.SALT) return PAL.sand;
+  return PAL.road;
+}
 
 function drawFlower(ctx, x, y, r, color) {
   ctx.fillStyle = color;
@@ -294,119 +390,82 @@ function grassTuft(ctx, x, y, s, t, tone) {
   }
 }
 
-// One ground tile, drawn organically: overlapping blobs break the grid,
-// shores get foam, roads are cobblestones, fields are raised beds.
+// One ground tile top. The caller lifts it by its level and clips it to
+// the outline path, so same-group neighbours merge into one surface and
+// only the contour is shaped. Texture discipline (terrain study §1.6/1.8):
+// three tones with the mid dominant, clusters not dots, busy tiles mixed
+// into quiet ones about 1:3, and the shore/cliff/road edge passes in the
+// ground cache own everything that happens at a boundary.
 function drawTile(ctx, G, x, y, lod) {
   const tile = tileAtXY(G, x, y), px = x * TILE, py = y * TILE, t = G.time;
   const s = hash(x, y), cx = px + TILE / 2, cy = py + TILE / 2;
   if (tile === T.WATER) {
-    ctx.fillStyle = WATER_TONES[Math.floor(s * 4) % 4];
+    // Two tones in slow drifts; the shore pass adds shallow + foam bands,
+    // and sparkle arcs animate over the cache each frame.
+    const drift = vnoise(x / 6, y / 6);
+    ctx.fillStyle = drift > 0.62 ? PAL.waterDeep : PAL.waterMid;
     ctx.fillRect(px - 1, py - 1, TILE + 2, TILE + 2);
-    // deeper patches + sparkle arcs
-    ctx.fillStyle = 'rgba(46,140,190,.16)';
-    blob(ctx, cx + (s - 0.5) * 18, cy + (hash(y, x) - 0.5) * 16, 26, 14, 0.18, s); ctx.fill();
-    ctx.fillStyle = 'rgba(190,235,250,.20)';
-    blob(ctx, cx + (hash(y, x) - 0.5) * 20, cy + (s - 0.5) * 18, 18, 9, 0.18, s + 3); ctx.fill();
-    if (lod) {
-      // caustic light flecks baked into the cache; arcs animate on top
-      for (let i = 0; i < 9; i++) {
-        ctx.fillStyle = i % 2 ? 'rgba(220,248,255,.4)' : 'rgba(40,130,185,.28)';
-        ctx.beginPath();
-        ctx.ellipse(px + 3 + hash(x * 11 + i, y) * 35, py + 4 + hash(x, y * 11 + i) * 33,
-          3.4, 1.5, hash(i, y) * 3, 0, 6.29); ctx.fill();
-      }
-      ctx.strokeStyle = 'rgba(255,255,255,.65)'; ctx.lineWidth = 2.2; ctx.lineCap = 'round';
-      for (let i = 0; i < 2; i++) {
-        const off = Math.sin(t * 1.7 + s * 9 + i * 3) * 5;
-        const wx = px + 9 + hash(x + i * 5, y) * 22 + off, wy = py + 11 + hash(x, y + i * 5) * 20;
-        ctx.beginPath(); ctx.arc(wx, wy, 6.5, 3.5, 5.9); ctx.stroke();
-      }
-      if (s > 0.93) { // lily pad with a pink bud
-        ctx.fillStyle = '#5da873'; ctx.beginPath(); ctx.ellipse(cx, cy, 10, 6.5, 0.4, 0, 6.29); ctx.fill();
-        drawFlower(ctx, cx + 4, cy - 4, 3.2, '#f7c3d9');
-      }
+    ctx.globalAlpha = 0.35;
+    ctx.fillStyle = drift > 0.62 ? PAL.waterMid : PAL.waterDeep;
+    blob(ctx, cx + (s - 0.5) * 22, cy + (hash(y, x) - 0.5) * 18, 30, 16, 0.18, s); ctx.fill();
+    ctx.globalAlpha = 1;
+    if (lod && s > 0.965) { // a rare lily pad with a pink bud
+      ctx.fillStyle = '#5da873'; ctx.beginPath(); ctx.ellipse(cx, cy, 10, 6.5, 0.4, 0, 6.29); ctx.fill();
+      drawFlower(ctx, cx + 4, cy - 4, 3.2, '#f7c3d9');
     }
-    // foam scallops where water meets land
-    ctx.fillStyle = 'rgba(255,255,255,.55)';
-    const foam = (fx, fy) => { ctx.beginPath();
-      ctx.ellipse(fx + Math.sin(t * 2.4 + fx * 0.08) * 2, fy, 9, 4, 0, 0, 6.29); ctx.fill(); };
-    if (tileAtXY(G, x, y - 1) !== T.WATER) { foam(px + 10, py + 3); foam(px + 30, py + 4); }
-    if (tileAtXY(G, x, y + 1) !== T.WATER) { foam(px + 12, py + TILE - 3); foam(px + 31, py + TILE - 4); }
-    if (tileAtXY(G, x - 1, y) !== T.WATER) foam(px + 3, cy);
-    if (tileAtXY(G, x + 1, y) !== T.WATER) foam(px + TILE - 3, cy);
     return;
   }
   if (isGrass(tile)) {
-    // Large-scale tone fields (6-tile cells, smoothly overlapped) so the
-    // meadow drifts between sunlit and shaded greens like the concept art,
-    // with no visible tile grid at all.
-    ctx.fillStyle = GRASS_TONES[Math.floor(hash(x / 6 | 0, y / 6 | 0) * 6) % 6];
+    // Three tones only, mid dominant: slow drifts pick dark or light
+    // regions, terraces step one tone sunnier per level (quantized, so a
+    // plateau reads as one sunlit shelf, not a gradient).
+    const level = Math.round(tileHeight(G.world, x, y));
+    const drift = vnoise(x / 5.5, y / 5.5) + level * 0.09;
+    ctx.fillStyle = PAL.grassMid;
     ctx.fillRect(px - 1, py - 1, TILE + 2, TILE + 2);
-    ctx.globalAlpha = 0.5;
-    ctx.fillStyle = GRASS_TONES[Math.floor(hash((x + 3) / 6 | 0, (y + 2) / 6 | 0) * 6) % 6];
-    blob(ctx, cx + (s - 0.5) * 30, cy + (hash(y, x) - 0.5) * 26, 44, 30, 0.22, s); ctx.fill();
-    ctx.globalAlpha = 0.34;
-    ctx.fillStyle = s > 0.5 ? '#b5e78e' : '#5da34c';
-    blob(ctx, px + s * TILE, py + hash(y, x) * TILE, 30, 20, 0.3, s + 5); ctx.fill();
-    ctx.globalAlpha = 1;
-    if (lod) {
-      ctx.fillStyle = 'rgba(255,255,220,.16)';
-      blob(ctx, px + 8 + s * 24, py + 8 + hash(x + 9, y) * 24, 13, 8, 0.3, s + 2); ctx.fill();
-      // fine meadow grain: hundreds of tiny blade/clover speckles per tile
-      // (this runs once into the ground cache, so density is nearly free)
-      for (let i = 0; i < 26; i++) {
-        const gx = px + 2 + hash(x * 31 + i, y * 17) * 37;
-        const gy = py + 2 + hash(x * 13, y * 29 + i) * 37;
-        ctx.fillStyle = i % 5 === 0 ? 'rgba(255,255,225,.5)'
-          : i % 2 ? 'rgba(52,128,58,.35)' : 'rgba(170,230,140,.45)';
-        ctx.beginPath(); ctx.ellipse(gx, gy, 1.9, 1.1, hash(i, x + y) * 3, 0, 6.29); ctx.fill();
-      }
-      if (s > 0.8) { // clover patch
-        ctx.fillStyle = 'rgba(64,160,90,.55)';
-        for (let i = 0; i < 5; i++) { ctx.beginPath();
-          ctx.arc(px + 10 + hash(x + i, y) * 20, py + 12 + hash(x, y + i) * 18, 3.2, 0, 6.29); ctx.fill(); }
-      }
-      grassTuft(ctx, px + 8 + s * 24, py + 16 + hash(x, y + 9) * 20, 0.85, t);
-      if (s > 0.45) grassTuft(ctx, px + 6 + hash(x + 3, y) * 28, py + 14 + hash(x, y + 3) * 22, 0.65, t, 'rgba(90,170,84,.7)');
-      const nFlowers = tile === T.FLOWER ? 5 : (s > 0.72 ? 3 : 0);
-      const cols = ['#f49ac1', '#ffffff', '#ffd76a', '#c9a7eb', '#ff9d76'];
-      for (let i = 0; i < nFlowers; i++)
-        drawFlower(ctx, px + 7 + hash(x + i * 7, y) * 27, py + 8 + hash(x, y + i * 7) * 25,
-          2.6, cols[Math.floor(hash(x + i, y + i) * 5) % 5]);
+    // Dark/light drifts as large soft overlaps whose strength follows the
+    // continuous noise, so region boundaries melt with no tile steps.
+    if (drift < 0.44 || drift > 0.60) {
+      ctx.globalAlpha = Math.min(0.52, Math.abs(drift - 0.52) * 1.9);
+      ctx.fillStyle = drift < 0.52 ? PAL.grassDark : PAL.grassLight;
+      blob(ctx, cx, cy, 47, 32, 0.22, s); ctx.fill();
+      ctx.globalAlpha = 1;
     }
-    // soft cliff/shore lip where grass drops to water
-    if (tileAtXY(G, x, y + 1) === T.WATER) {
-      ctx.fillStyle = '#d9c48f'; ctx.fillRect(px - 1, py + TILE - 7, TILE + 2, 8);
-      ctx.fillStyle = 'rgba(255,255,255,.85)';
-      ctx.beginPath(); ctx.ellipse(px + 12, py + TILE + 1, 10, 4, 0, 0, 6.29); ctx.fill();
-      ctx.beginPath(); ctx.ellipse(px + 31, py + TILE + 2, 9, 3.6, 0, 0, 6.29); ctx.fill();
+    if (lod) {
+      // Busy tiles (about 1 in 4, plus flower-meadow tiles) carry a few
+      // blade clusters and one colour of flower; quiet tiles carry at
+      // most one cluster. The rest is calm ground for actors to read on.
+      const busy = tile === T.FLOWER || s > 0.74;
+      const clusters = busy ? 3 : (s > 0.45 ? 1 : 0);
+      for (let i = 0; i < clusters; i++)
+        bladeCluster(ctx, px + 8 + hash(x * 7 + i, y) * 25,
+          py + 14 + hash(x, y * 7 + i) * 22, busy ? 1 : 0.85, x * 31 + y * 17 + i);
+      if (busy && hash(x + 40, y) > 0.35) {
+        const cols = ['#f49ac1', '#ffffff', '#ffd76a', '#c9a7eb', '#ff9d76'];
+        const col = cols[Math.floor(hash(x, y + 40) * 5) % 5];
+        const fx = px + 11 + hash(x + 9, y) * 19, fy = py + 12 + hash(x, y + 9) * 18;
+        const n = tile === T.FLOWER ? 5 : 3;
+        for (let i = 0; i < n; i++)
+          drawFlower(ctx, fx + (hash(x + i * 7, y) - 0.5) * 20,
+            fy + (hash(x, y + i * 7) - 0.5) * 15, 2.7, col);
+      }
     }
     return;
   }
   if (tile === T.SAND) {
-    ctx.fillStyle = SAND_TONES[Math.floor(s * 3) % 3];
+    // Quiet cream with slow drifts; wet band + foam live in the shore
+    // pass, grass tufts creep in from the grass edge there too.
+    ctx.fillStyle = vnoise(x / 5, y / 5) > 0.6 ? PAL.sandDark : PAL.sand;
     ctx.fillRect(px - 1, py - 1, TILE + 2, TILE + 2);
-    ctx.fillStyle = 'rgba(230,205,155,.55)';
-    blob(ctx, cx + (s - 0.5) * 18, cy, 25, 15, 0.2, s); ctx.fill();
     if (lod) {
-      // wind-ripple arcs + grain so the beach is not a flat cream band
-      ctx.strokeStyle = 'rgba(214,182,120,.55)'; ctx.lineWidth = 2; ctx.lineCap = 'round';
-      for (let i = 0; i < 3; i++) { ctx.beginPath();
-        ctx.arc(px + 8 + hash(x + i * 7, y) * 24, py + 10 + i * 11, 8.5, 3.6, 5.7); ctx.stroke(); }
-      ctx.fillStyle = 'rgba(190,160,105,.6)';
-      for (let i = 0; i < 14; i++) { ctx.beginPath();
-        ctx.arc(px + 3 + hash(x + i * 3, y) * 35, py + 4 + hash(x, y + i * 3) * 33, 1.5, 0, 6.29); ctx.fill(); }
-      ctx.fillStyle = 'rgba(255,252,240,.7)';
-      for (let i = 0; i < 7; i++) { ctx.beginPath();
-        ctx.arc(px + 4 + hash(x + i * 5, y + 2) * 33, py + 5 + hash(x + 2, y + i * 5) * 31, 1.2, 0, 6.29); ctx.fill(); }
-      if (s > 0.9) { ctx.font = '15px serif'; ctx.textAlign = 'center';
-        ctx.fillText(s > 0.95 ? '⭐' : '🐚', cx, cy + 5); }
-      if (tileAtXY(G, x, y - 1) !== T.WATER && tileAtXY(G, x, y - 1) !== T.SAND)
-        grassTuft(ctx, cx, py + 8, 0.7, t);
-    }
-    if (tileAtXY(G, x, y + 1) === T.WATER || tileAtXY(G, x, y - 1) === T.WATER) {
-      ctx.fillStyle = 'rgba(255,255,255,.8)';
-      ctx.beginPath(); ctx.ellipse(cx, tileAtXY(G, x, y + 1) === T.WATER ? py + TILE - 2 : py + 2, 17, 4.5, 0, 0, 6.29); ctx.fill();
+      if (s > 0.45) { // one wind-ripple arc, not a pattern
+        ctx.strokeStyle = 'rgba(214,182,120,.5)'; ctx.lineWidth = 2; ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.arc(px + 10 + hash(x + 7, y) * 20, py + 14 + hash(x, y + 7) * 16, 9, 3.6, 5.7);
+        ctx.stroke();
+      }
+      if (s > 0.93) { ctx.font = '15px serif'; ctx.textAlign = 'center';
+        ctx.fillText(s > 0.965 ? '⭐' : '🐚', cx, cy + 5); }
     }
     return;
   }
@@ -430,19 +489,17 @@ function drawTile(ctx, G, x, y, lod) {
       ctx.beginPath(); ctx.moveTo(px + 2, fy - 3.4);
       ctx.quadraticCurveTo(cx, fy - 3.4 + (hash(x + i, y) - 0.5) * 4, px + TILE - 2, fy - 3.4); ctx.stroke();
     }
-    if (lod) {
-      // soil crumbs, pebbles and straw flecks in the furrows
-      for (let i = 0; i < 16; i++) {
-        ctx.fillStyle = i % 3 === 0 ? 'rgba(235,220,195,.7)'
-          : i % 3 === 1 ? 'rgba(80,52,30,.5)' : 'rgba(200,160,110,.55)';
+    if (lod && s > 0.4) {
+      // a small cluster of crumbs and straw in one furrow, not a sprinkle
+      const gx = px + 9 + hash(x + 3, y) * 22, gy = py + 10 + hash(x, y + 3) * 20;
+      for (let i = 0; i < 5; i++) {
+        ctx.fillStyle = i % 2 ? 'rgba(80,52,30,.45)' : 'rgba(235,220,195,.6)';
         ctx.beginPath();
-        ctx.ellipse(px + 3 + hash(x + i * 3, y) * 35, py + 4 + hash(x, y + i * 3) * 33,
+        ctx.ellipse(gx + (hash(x + i, y) - 0.5) * 14, gy + (hash(x, y + i) - 0.5) * 8,
           2.1, 1.4, hash(i, x) * 3, 0, 6.29); ctx.fill();
       }
-      ctx.strokeStyle = 'rgba(232,200,120,.65)'; ctx.lineWidth = 1.6; ctx.lineCap = 'round';
-      for (let i = 0; i < 4; i++) { const sx = px + 6 + hash(x + i * 9, y) * 28;
-        const sy = py + 8 + hash(x, y + i * 9) * 26;
-        ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(sx + 6, sy + 2.4); ctx.stroke(); }
+      ctx.strokeStyle = 'rgba(232,200,120,.6)'; ctx.lineWidth = 1.6; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(gx - 4, gy + 5); ctx.lineTo(gx + 3, gy + 7.4); ctx.stroke();
     }
     // wooden bed edging only on the field boundary
     ctx.fillStyle = '#a87f4e';
@@ -454,36 +511,47 @@ function drawTile(ctx, G, x, y, lod) {
     return;
   }
   if (tile === T.ROAD || tile === T.PLAZA || tile === T.STONE_ROAD) {
-    ctx.fillStyle = '#8fce7c'; ctx.fillRect(px - 1, py - 1, TILE + 2, TILE + 2);
-    ctx.fillStyle = tile === T.PLAZA ? '#ecd9b8' : '#e6d3a4';
-    blob(ctx, cx, cy, 26, 24, 0.1, s); ctx.fill();
-    // cobblestones: shaded rounded stones, denser on the plaza
-    const stones = tile === T.PLAZA ? 7 : 5;
-    for (let i = 0; i < stones; i++) {
-      const sx = px + 7 + hash(x * 3 + i, y) * 27, sy = py + 7 + hash(x, y * 3 + i) * 27;
-      const sr = 5.5 + hash(x + i, y + i) * 4;
-      ctx.fillStyle = ['#d8c9a8', '#cfc0a0', '#e2d4b4', '#c9b995'][i % 4];
-      ctx.beginPath(); ctx.ellipse(sx, sy, sr, sr * 0.72, hash(i, x) * 0.8, 0, 6.29); ctx.fill();
-      ctx.fillStyle = 'rgba(255,252,240,.5)';
-      ctx.beginPath(); ctx.ellipse(sx - sr * 0.3, sy - sr * 0.32, sr * 0.45, sr * 0.26, 0, 0, 6.29); ctx.fill();
-    }
-    // dirt grain between the cobbles + worn wheel ruts on dirt roads
-    for (let i = 0; i < 12; i++) {
-      ctx.fillStyle = i % 2 ? 'rgba(170,140,95,.5)' : 'rgba(255,246,224,.55)';
-      ctx.beginPath();
-      ctx.arc(px + 3 + hash(x * 7 + i, y) * 35, py + 4 + hash(x, y * 7 + i) * 33, 1.6, 0, 6.29); ctx.fill();
+    // A worn dirt surface in the same warm family as sand and cliff soil.
+    // The outline clip rounds its corners; the edge pass lets grass creep
+    // in over the boundary so it reads trodden, not taped on.
+    ctx.fillStyle = tile === T.PLAZA ? PAL.plaza : PAL.road;
+    ctx.fillRect(px - 1, py - 1, TILE + 2, TILE + 2);
+    ctx.globalAlpha = 0.3;
+    ctx.fillStyle = PAL.roadDark;
+    blob(ctx, cx + (s - 0.5) * 20, cy + (hash(y, x) - 0.5) * 18, 28, 20, 0.15, s); ctx.fill();
+    ctx.globalAlpha = 1;
+    // cobbles in one or two clusters (lit upper-left, shaded lower-right)
+    const clusters = tile === T.PLAZA ? 2 : (s > 0.35 ? 1 : 0);
+    for (let c = 0; c < clusters; c++) {
+      const gx = px + 10 + hash(x * 3 + c, y) * 20, gy = py + 10 + hash(x, y * 3 + c) * 20;
+      for (let i = 0; i < 3; i++) {
+        const sx = gx + (hash(x + i, y + c) - 0.5) * 15, sy = gy + (hash(x + c, y + i) - 0.5) * 11;
+        const sr = 4.5 + hash(x + i, y + i) * 3.4;
+        ctx.fillStyle = ['#d8c9a8', '#cfc0a0', '#e2d4b4'][i % 3];
+        ctx.beginPath(); ctx.ellipse(sx, sy, sr, sr * 0.72, hash(i, x) * 0.8, 0, 6.29); ctx.fill();
+        ctx.fillStyle = 'rgba(255,252,240,.5)';
+        ctx.beginPath(); ctx.ellipse(sx - sr * 0.3, sy - sr * 0.32, sr * 0.45, sr * 0.26, 0, 0, 6.29); ctx.fill();
+      }
     }
     if (tile === T.ROAD) {
-      ctx.strokeStyle = 'rgba(178,148,102,.45)'; ctx.lineWidth = 4.5; ctx.lineCap = 'round';
-      ctx.beginPath(); ctx.moveTo(px - 1, py + 13); ctx.lineTo(px + TILE + 1, py + 13); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(px - 1, py + 28); ctx.lineTo(px + TILE + 1, py + 28); ctx.stroke();
+      // wheel ruts follow the road's direction through this tile
+      const ew = [T.ROAD, T.STONE_ROAD, T.BRIDGE, T.PLAZA].includes(tileAtXY(G, x - 1, y))
+              || [T.ROAD, T.STONE_ROAD, T.BRIDGE, T.PLAZA].includes(tileAtXY(G, x + 1, y));
+      ctx.strokeStyle = 'rgba(178,148,102,.4)'; ctx.lineWidth = 4.5; ctx.lineCap = 'round';
+      for (const off of [13, 28]) {
+        ctx.beginPath();
+        if (ew) { ctx.moveTo(px - 1, py + off); ctx.lineTo(px + TILE + 1, py + off); }
+        else { ctx.moveTo(px + off, py - 1); ctx.lineTo(px + off, py + TILE + 1); }
+        ctx.stroke();
+      }
     }
-    if (tile === T.PLAZA) { // faint paver seams
-      ctx.strokeStyle = 'rgba(190,165,120,.4)'; ctx.lineWidth = 1.6;
-      ctx.beginPath(); ctx.moveTo(px, py + 20); ctx.lineTo(px + TILE, py + 20);
-      ctx.moveTo(px + 20, py); ctx.lineTo(px + 20, py + TILE); ctx.stroke();
+    if (tile === T.PLAZA) { // large pavers: seams every two tiles, faint
+      ctx.strokeStyle = 'rgba(190,165,120,.35)'; ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      if (y % 2 === 0) { ctx.moveTo(px - 1, py); ctx.lineTo(px + TILE + 1, py); }
+      if (x % 2 === 0) { ctx.moveTo(px, py - 1); ctx.lineTo(px, py + TILE + 1); }
+      ctx.stroke();
     }
-    if (lod && s > 0.6) grassTuft(ctx, px + 5 + s * 30, py + TILE - 4, 0.55, t);
     return;
   }
   if (tile === T.BRIDGE) {
@@ -526,6 +594,242 @@ function drawTile(ctx, G, x, y, lod) {
 // ground re-renders with the new tile on the next frame.
 export function invalidateGround() { drawWorld.groundCache = null; }
 
+// The static ground, pre-rendered once. Passes, back to front:
+//   1. tile tops by level (water, flat, terraces), clipped to the outline
+//      so same-group tiles merge and only contours are shaped;
+//   2. concave fillets rounding the inside corners of each outline;
+//   3. ramps, the walkable slopes between levels;
+//   4. cliff faces + rims where a terrace drops a level;
+//   5. shore bands where flat land meets water;
+//   6. soft edges: grass creeping over road/plaza/sand boundaries.
+// One light from the upper left throughout (see PAL).
+function buildGroundCache(G) {
+  const cache = document.createElement('canvas');
+  cache.width = MW * TILE; cache.height = MH * TILE;
+  const c = cache.getContext('2d');
+  const savedTime = G.time; G.time = 0;
+  const H = (x, y) => tileHeight(G.world, x, y);
+  const lvl = (x, y) => Math.round(H(x, y));
+  // Meadow base: rounded-corner cutouts reveal grass, never a hole.
+  c.fillStyle = PAL.grassMid; c.fillRect(0, 0, cache.width, cache.height);
+
+  for (const level of [-1, 0, 1, 2])
+    for (let y = 0; y < MH; y++) for (let x = 0; x < MW; x++) {
+      if (lvl(x, y) !== level || rampAt(G.world, x, y)) continue;
+      c.save();
+      c.translate(0, -level * ELEV);
+      tileTopPath(c, G, x, y, x * TILE, y * TILE);
+      c.clip();
+      drawTile(c, G, x, y, true);
+      c.restore();
+    }
+
+  // Concave fillets: where both orthogonal neighbours stay in the group
+  // but the diagonal leaves it, a quarter-disc of the group's colour
+  // rounds the inside corner over the lower ground.
+  for (const level of [0, 1, 2])
+    for (let y = 0; y < MH; y++) for (let x = 0; x < MW; x++) {
+      if (lvl(x, y) !== level || rampAt(G.world, x, y) || tileAtXY(G, x, y) === T.WATER) continue;
+      for (const [dx, dy] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+        if (!sameGroup(G, x, y, x + dx, y) || !sameGroup(G, x, y, x, y + dy)
+            || sameGroup(G, x, y, x + dx, y + dy)) continue;
+        const cxp = x * TILE + (dx > 0 ? TILE : 0);
+        const cyp = y * TILE + (dy > 0 ? TILE : 0) - level * ELEV;
+        const a0 = Math.atan2(0, dx), a1 = Math.atan2(dy, 0);
+        const sector = (oy, style) => {
+          c.fillStyle = style; c.beginPath(); c.moveTo(cxp, cyp + oy);
+          c.arc(cxp, cyp + oy, CORNER_R, a0, a1, dx * dy < 0); c.closePath(); c.fill();
+        };
+        if (level >= 1) sector(4, 'rgba(70,58,72,.20)');   // fillet shadow on lower ground
+        sector(0, tileBaseColor(G, x, y));
+      }
+    }
+
+  // Ramps: a grass slope with a trodden dirt strip up its middle, side
+  // banks in shade, and tufts at the mouth. Drawn between the low and
+  // high edge lifts so feet (heightAt) and surface agree.
+  const RAMP_VEC = { 1: [0, -1], 2: [0, 1], 3: [-1, 0], 4: [1, 0] };
+  for (let y = 0; y < MH; y++) for (let x = 0; x < MW; x++) {
+    const code = rampAt(G.world, x, y);
+    if (!code) continue;
+    const [dx, dy] = RAMP_VEC[code];
+    const px = x * TILE, py = y * TILE;
+    const lowLift = (H(x, y) - 0.5) * ELEV, highLift = (H(x, y) + 0.5) * ELEV;
+    // corners: low edge (downhill side) and high edge, left/right across
+    const cornerPt = (along, across, lift) => [
+      px + TILE / 2 + dx * along * TILE / 2 - dy * across * TILE / 2,
+      py + TILE / 2 + dy * along * TILE / 2 + dx * across * TILE / 2 - lift];
+    const loL = cornerPt(-1, -1, lowLift), loR = cornerPt(-1, 1, lowLift);
+    const hiR = cornerPt(1, 1, highLift), hiL = cornerPt(1, -1, highLift);
+    c.fillStyle = PAL.grassDark; poly(c, [loL, loR, hiR, hiL]); c.fill();
+    const pathPt = (along, across, lift) => [
+      px + TILE / 2 + dx * along * TILE / 2 - dy * across * 11,
+      py + TILE / 2 + dy * along * TILE / 2 + dx * across * 11 - lift];
+    c.fillStyle = PAL.road;
+    poly(c, [pathPt(-1, -1, lowLift), pathPt(-1, 1, lowLift),
+             pathPt(1, 1, highLift), pathPt(1, -1, highLift)]); c.fill();
+    // two worn step lines across the path, quantized like the shading
+    c.strokeStyle = 'rgba(170,140,95,.55)'; c.lineWidth = 3; c.lineCap = 'round';
+    for (const f of [-0.33, 0.33]) {
+      const lift = (lowLift + highLift) / 2 + f * ELEV;
+      const a = pathPt(f, -1, lift), b = pathPt(f, 1, lift);
+      c.beginPath(); c.moveTo(a[0], a[1]); c.lineTo(b[0], b[1]); c.stroke();
+    }
+    // shaded side banks + lip tufts at the high mouth
+    c.strokeStyle = 'rgba(78,134,87,.8)'; c.lineWidth = 3.4;
+    c.beginPath(); c.moveTo(loL[0], loL[1]); c.lineTo(hiL[0], hiL[1]);
+    c.moveTo(loR[0], loR[1]); c.lineTo(hiR[0], hiR[1]); c.stroke();
+    bladeCluster(c, (loL[0] + loR[0]) / 2 - dy * 14, (loL[1] + loR[1]) / 2 + dx * 14 + 4, 0.9, x * 13 + y);
+    bladeCluster(c, (loL[0] + loR[0]) / 2 + dy * 14, (loL[1] + loR[1]) / 2 - dx * 14 + 4, 0.9, x + y * 13);
+  }
+
+  // Cliff faces and rims. South face full height, east/west narrow side
+  // faces, north edge a lit rim (its face is hidden behind the terrace).
+  // Face recipe (terrain study P1-1): grass lip hanging over a thin dark
+  // lip line, cold mauve-grey vertical face, broken horizontal strata
+  // placed by world coordinate so they run across tile seams, and a
+  // shadow band at the foot.
+  const strataRow = (x0, x1, yy, seedRow) => {
+    for (let seg = Math.floor(x0 / 16); seg * 16 < x1; seg++) {
+      if (hash(seg, seedRow) < 0.38) continue;
+      c.strokeStyle = hash(seg, seedRow + 9) > 0.5 ? PAL.strata : PAL.strataDark;
+      c.lineWidth = 3.1; c.lineCap = 'round';
+      const sx = Math.max(x0 + 2, seg * 16 + 2), ex = Math.min(x1 - 2, seg * 16 + 12);
+      if (ex - sx < 4) continue;
+      c.beginPath(); c.moveTo(sx, yy); c.lineTo(ex, yy); c.stroke();
+    }
+  };
+  const grassLip = (x0, x1, yy, seedRow) => {
+    c.fillStyle = PAL.grassLip;
+    for (let seg = Math.floor(x0 / 9); seg * 9 < x1; seg++) {
+      const cxp = seg * 9 + 4.5 + (hash(seg, seedRow) - 0.5) * 3;
+      if (cxp < x0 - 3 || cxp > x1 + 3) continue;
+      c.beginPath();
+      c.ellipse(cxp, yy + 1.5, 6.2, 3.8 + hash(seg, seedRow + 4) * 2.2, 0, 0, 6.29);
+      c.fill();
+    }
+  };
+  for (let y = 0; y < MH; y++) for (let x = 0; x < MW; x++) {
+    const level = lvl(x, y);
+    if (level < 1 || rampAt(G.world, x, y) || tileAtXY(G, x, y) === T.WATER) continue;
+    const px = x * TILE, py = y * TILE, top = py - level * ELEV;
+    const dropTo = (nx, ny) => rampAt(G.world, nx, ny) ? 0 : level - lvl(nx, ny);
+    // south face
+    if (dropTo(x, y + 1) >= 1) {
+      const faceTop = top + TILE, faceBot = py + TILE - lvl(x, y + 1) * ELEV;
+      c.fillStyle = PAL.cliffS; c.fillRect(px - 1, faceTop, TILE + 2, faceBot - faceTop);
+      strataRow(px, px + TILE, faceTop + 13, y * 3 + 1);
+      if (faceBot - faceTop > 34) strataRow(px, px + TILE, faceTop + 34, y * 3 + 2);
+      c.fillStyle = 'rgba(70,58,72,.20)'; c.fillRect(px - 1, faceBot - 5, TILE + 2, 5);
+      grassLip(px, px + TILE, faceTop, y * 7 + 1);
+      c.fillStyle = 'rgba(52,84,58,.55)'; c.fillRect(px - 1, faceTop + 5, TILE + 2, 2.4);
+      if (tileAtXY(G, x, y + 1) === T.WATER) {   // foam where cliff meets water
+        c.strokeStyle = 'rgba(255,255,255,.85)'; c.lineWidth = 3; c.lineCap = 'round';
+        for (let seg = Math.floor(px / 14); seg * 14 < px + TILE; seg++) {
+          if (hash(seg, y + 30) < 0.3) continue;
+          c.beginPath(); c.moveTo(seg * 14 + 2, faceBot + 5); c.lineTo(seg * 14 + 10, faceBot + 5); c.stroke();
+        }
+      } else {   // foot shadow on the lower ground
+        c.fillStyle = 'rgba(70,58,72,.16)'; c.fillRect(px - 1, faceBot, TILE + 2, 4);
+        c.fillStyle = 'rgba(70,58,72,.09)'; c.fillRect(px - 1, faceBot + 4, TILE + 2, 4);
+      }
+    }
+    // east / west side faces: narrow strips over the lower neighbour
+    for (const dir of [1, -1]) {
+      if (dropTo(x + dir, y) < 1) continue;
+      const edgeX = dir > 0 ? px + TILE : px;
+      const botY = py + TILE - lvl(x + dir, y) * ELEV;
+      c.fillStyle = dir > 0 ? PAL.cliffE : PAL.cliffW;
+      poly(c, [[edgeX, top + 4], [edgeX + dir * 11, top + 15],
+               [edgeX + dir * 11, botY], [edgeX, top + TILE]]); c.fill();
+      c.strokeStyle = dir > 0 ? 'rgba(52,84,58,.6)' : PAL.grassRim;
+      c.lineWidth = 3; c.lineCap = 'round';
+      c.beginPath(); c.moveTo(edgeX, top + 4); c.lineTo(edgeX, top + TILE); c.stroke();
+      c.strokeStyle = 'rgba(70,58,72,.16)'; c.lineWidth = 5;
+      c.beginPath(); c.moveTo(edgeX + dir * 14, top + 18); c.lineTo(edgeX + dir * 14, botY); c.stroke();
+    }
+    // north rim: lit edge + a breath of shadow on the flat behind
+    if (dropTo(x, y - 1) >= 1) {
+      c.fillStyle = 'rgba(70,58,72,.14)'; c.fillRect(px - 1, top - 6, TILE + 2, 6);
+      c.fillStyle = PAL.grassRim; c.fillRect(px - 1, top, TILE + 2, 4);
+      if (hash(x, y + 50) > 0.45)
+        bladeCluster(c, px + 8 + hash(x, y) * 24, top + 9, 0.8, x * 19 + y);
+    }
+  }
+
+  // Shore bands where flat land meets water (terrain study P1-4): grass
+  // or sand lip, wet band, shallow bright water, broken foam dashes.
+  // South shores get a shelf in the lift gap; north shores foam at the
+  // edge; east/west shores a wet strip and offset foam.
+  const foamDashes = (x0, x1, yy, seedRow) => {
+    c.strokeStyle = 'rgba(255,255,255,.9)'; c.lineWidth = 3; c.lineCap = 'round';
+    for (let seg = Math.floor(x0 / 15); seg * 15 < x1; seg++) {
+      if (hash(seg, seedRow) < 0.32) continue;
+      const sx = Math.max(x0 + 1, seg * 15 + 2), ex = Math.min(x1 - 1, seg * 15 + 11);
+      if (ex - sx < 4) continue;
+      c.beginPath(); c.moveTo(sx, yy); c.lineTo(ex, yy); c.stroke();
+    }
+  };
+  for (let y = 0; y < MH; y++) for (let x = 0; x < MW; x++) {
+    const tile = tileAtXY(G, x, y);
+    if (tile === T.WATER || lvl(x, y) !== 0 || rampAt(G.world, x, y)) continue;
+    const px = x * TILE, py = y * TILE;
+    const wet = tile === T.SAND ? PAL.sandWet : '#c9b183';
+    if (tileAtXY(G, x, y + 1) === T.WATER) {
+      c.fillStyle = wet; c.fillRect(px - 1, py + TILE, TILE + 2, 7);
+      c.fillStyle = PAL.waterShallow; c.fillRect(px - 1, py + TILE + 7, TILE + 2, ELEV - 7);
+      foamDashes(px, px + TILE, py + TILE + 10, y * 5 + 2);
+      foamDashes(px, px + TILE, py + TILE + 19, y * 5 + 3);
+      if (isGrass(tile)) grassLip(px, px + TILE, py + TILE - 1, y * 11 + 2);
+    }
+    if (tileAtXY(G, x, y - 1) === T.WATER) {
+      c.fillStyle = 'rgba(165,223,240,.55)'; c.fillRect(px - 1, py - 13, TILE + 2, 13);
+      c.fillStyle = wet; c.fillRect(px - 1, py, TILE + 2, 6);
+      foamDashes(px, px + TILE, py - 5, y * 5 + 4);
+      if (isGrass(tile)) grassLip(px, px + TILE, py + 3, y * 11 + 3);
+    }
+    for (const dir of [1, -1]) {
+      if (tileAtXY(G, x + dir, y) !== T.WATER) continue;
+      const edgeX = dir > 0 ? px + TILE : px;
+      c.fillStyle = wet;
+      c.fillRect(dir > 0 ? edgeX - 6 : edgeX, py - 1, 6, TILE + 2);
+      c.fillStyle = 'rgba(165,223,240,.5)';
+      c.fillRect(dir > 0 ? edgeX : edgeX - 10, py + 6, 10, TILE);
+      c.strokeStyle = 'rgba(255,255,255,.7)'; c.lineWidth = 3; c.lineCap = 'round';
+      for (let seg = Math.floor(py / 15); seg * 15 < py + TILE; seg++) {
+        if (hash(seg, x + dir * 7) < 0.55) continue;
+        const fx = edgeX + dir * 5;
+        c.beginPath(); c.moveTo(fx, seg * 15 + 9); c.lineTo(fx, seg * 15 + 17); c.stroke();
+      }
+    }
+  }
+
+  // Soft edges: grass creeps over road, plaza and sand boundaries in
+  // tufts, with a faint contact shadow, so hard surfaces sit in the
+  // meadow instead of on it (terrain study P1-5).
+  for (let y = 0; y < MH; y++) for (let x = 0; x < MW; x++) {
+    if (!isGrass(tileAtXY(G, x, y)) || rampAt(G.world, x, y)) continue;
+    const px = x * TILE, py = y * TILE, lift = lvl(x, y) * ELEV;
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const nt = tileAtXY(G, x + dx, y + dy);
+      if (![T.ROAD, T.STONE_ROAD, T.PLAZA, T.SAND].includes(nt)) continue;
+      if (lvl(x + dx, y + dy) !== lvl(x, y)) continue;
+      const ex = px + TILE / 2 + dx * TILE / 2, ey = py + TILE / 2 + dy * TILE / 2 - lift;
+      c.fillStyle = 'rgba(70,90,50,.13)';
+      if (dx) c.fillRect(ex - (dx > 0 ? 0 : 5), ey - TILE / 2, 5, TILE);
+      else c.fillRect(ex - TILE / 2, ey - (dy > 0 ? 0 : 5), TILE, 5);
+      for (let i = 0; i < 2; i++) {
+        if (hash(x * 3 + i, y + dx * 7 + dy * 13) < 0.3) continue;
+        const off = -13 + i * 24 + hash(x + i, y) * 7;
+        bladeCluster(c, ex + dx * 4 + (dy ? off : 0), ey + dy * 5 + (dx ? off : 0) + 4,
+          0.85, x * 23 + y * 7 + i + dx * 3 + dy);
+      }
+    }
+  }
+  G.time = savedTime;
+  return cache;
+}
+
 export function drawWorld(ctx, G, W, H) {
   const { cam } = G;
   const sea = ctx.createLinearGradient(0, 0, 0, H);
@@ -544,96 +848,18 @@ export function drawWorld(ctx, G, W, H) {
   // never changes shape; player-built roads simply draw as sprites/ghost
   // until reload). Only water sparkle animates on top, keeping frame cost
   // low even with this much decoration.
-  if (!drawWorld.groundCache) {
-    const cache = document.createElement('canvas');
-    cache.width = MW * TILE; cache.height = MH * TILE;
-    const cctx = cache.getContext('2d');
-    const savedTime = G.time; G.time = 0;
-    // Each tile is drawn lifted by its terrain height, so hills and
-    // terraces read as real relief instead of a flat board.
-    for (let y = 0; y < MH; y++) for (let x = 0; x < MW; x++) {
-      cctx.save();
-      cctx.translate(0, -tileHeight(G.world, x, y) * ELEV);
-      drawTile(cctx, G, x, y, true);
-      cctx.restore();
-    }
-    // Cliff / terrace faces where the ground drops to the south, plus
-    // slope shading: sunlit crests, shaded hollows.
-    for (let y = 0; y < MH; y++) for (let x = 0; x < MW; x++) {
-      const h = tileHeight(G.world, x, y);
-      const hs = tileHeight(G.world, x, y + 1);
-      const px = x * TILE, py = y * TILE - h * ELEV;
-      const drop = (h - hs) * ELEV;
-      if (drop > 7 && tileAtXY(G, x, y) !== T.WATER) {
-        // Only true cliff edges (waterfall, headland) show a rock face, and
-        // it is a wavy, grass-capped bank — ordinary slopes stay pure grass.
-        const grad = cctx.createLinearGradient(0, py + TILE, 0, py + TILE + drop);
-        grad.addColorStop(0, '#9a8a72'); grad.addColorStop(0.4, '#857257');
-        grad.addColorStop(1, '#6f5c44');
-        cctx.fillStyle = grad;
-        cctx.beginPath();
-        cctx.moveTo(px - 2, py + TILE - 3);
-        for (let i = 0; i <= 4; i++)
-          cctx.quadraticCurveTo(px + i * 10 + 5, py + TILE - 5 + hash(x + i, y) * 5,
-            px + (i + 1) * 10, py + TILE - 3);
-        cctx.lineTo(px + TILE + 2, py + TILE + drop + 2);
-        cctx.lineTo(px - 2, py + TILE + drop + 2);
-        cctx.closePath(); cctx.fill();
-        cctx.fillStyle = '#74bd57';
-        for (let i = 0; i < 5; i++) {
-          cctx.beginPath();
-          cctx.ellipse(px + 4 + i * 9, py + TILE - 3, 6.5, 3.6, 0, 0, 6.29); cctx.fill();
-        }
-      }
-      const shadeAmt = Math.max(-0.16, Math.min(0.20, (h - hs) * 0.10));
-      if (Math.abs(shadeAmt) > 0.03 && tileAtXY(G, x, y) !== T.WATER) {
-        cctx.fillStyle = shadeAmt > 0 ? `rgba(255,250,215,${shadeAmt})`
-                                      : `rgba(40,70,40,${-shadeAmt})`;
-        cctx.fillRect(px - 1, py - 1, TILE + 2, TILE + 2);
-      }
-    }
-    // Meadow dressing pass over the whole island: broad sunlit drifts,
-    // flower drifts and blade speckles spanning many tiles, so the grass
-    // has the concept art's hand-painted layers instead of a flat fill.
-    for (let i = 0; i < 900; i++) {
-      const gx = hash(i, 31) * MW * TILE, gy = hash(i, 47) * MH * TILE;
-      const tx = Math.floor(gx / TILE), ty = Math.floor(gy / TILE);
-      if (!isGrass(tileAtXY(G, tx, ty))) continue;
-      const lift = tileHeight(G.world, tx, ty) * ELEV;
-      cctx.globalAlpha = 0.10 + hash(i, 3) * 0.12;
-      cctx.fillStyle = i % 3 === 0 ? '#c4ef9a' : i % 3 === 1 ? '#5da34c' : '#8ad06a';
-      cctx.beginPath();
-      cctx.ellipse(gx, gy - lift, 46 + hash(i, 7) * 90, 26 + hash(i, 9) * 44,
-        hash(i, 11) * 3, 0, 6.29); cctx.fill();
-    }
-    cctx.globalAlpha = 1;
-    const driftCols = ['#f49ac1', '#ffffff', '#ffd76a', '#c9a7eb', '#ff9d76'];
-    for (let i = 0; i < 2600; i++) {
-      const gx = hash(i, 61) * MW * TILE, gy = hash(i, 71) * MH * TILE;
-      const tx = Math.floor(gx / TILE), ty = Math.floor(gy / TILE);
-      if (!isGrass(tileAtXY(G, tx, ty))) continue;
-      const lift = tileHeight(G.world, tx, ty) * ELEV;
-      if (i % 7 === 0) drawFlower(cctx, gx, gy - lift, 2.7, driftCols[i % 5]);
-      else {
-        cctx.fillStyle = i % 2 ? 'rgba(52,128,58,.4)' : 'rgba(190,240,150,.5)';
-        cctx.beginPath();
-        cctx.ellipse(gx, gy - lift, 2.4, 1.3, hash(i, 5) * 3, 0, 6.29); cctx.fill();
-      }
-    }
-    G.time = savedTime;
-    drawWorld.groundCache = cache;
-  }
+  if (!drawWorld.groundCache) drawWorld.groundCache = buildGroundCache(G);
   ctx.drawImage(drawWorld.groundCache, 0, 0);
   // animated water sparkle + foam shimmer over the cached ground
   ctx.strokeStyle = 'rgba(255,255,255,.7)'; ctx.lineWidth = 2.2; ctx.lineCap = 'round';
   for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
     if (tileAtXY(G, x, y) !== T.WATER) continue;
     const s = hash(x, y);
-    if (s > 0.5) continue; // sparse sparkles, no fish-scale pattern
+    if (s < 0.68) continue; // sparse sparkles, no fish-scale pattern
     const px = x * TILE, py = y * TILE;
     const off = Math.sin(G.time * 1.7 + s * 9) * 5;
     ctx.beginPath();
-    ctx.arc(px + 12 + s * 18 + off, py + 13 + hash(x, y + 5) * 16, 6.5, 3.5, 5.9); ctx.stroke();
+    ctx.arc(px + 12 + s * 18 + off, py + ELEV + 8 + hash(x, y + 5) * 16, 6.5, 3.5, 5.9); ctx.stroke();
   }
 
   drawCrops(ctx, G, x0, x1, y0, y1);
@@ -755,11 +981,12 @@ function drawCrops(ctx, G, x0, x1, y0, y1) {
 
 function drawRoute(ctx, G) {
   const p = G.player, w = G.waypoint;
+  const py = p.y - 6 - elevAt(G, p.x, p.y), wy = w.y - 6 - elevAt(G, w.x, w.y);
   ctx.strokeStyle = 'rgba(255,255,255,.95)'; ctx.lineWidth = 4; ctx.setLineDash([2, 12]); ctx.lineCap = 'round';
-  ctx.beginPath(); ctx.moveTo(p.x, p.y - 6); ctx.lineTo(w.x, w.y - 6); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(p.x, py); ctx.lineTo(w.x, wy); ctx.stroke();
   ctx.setLineDash([]);
   ctx.font = '26px serif'; ctx.textAlign = 'center';
-  ctx.fillText('🚩', w.x, w.y - 14 - Math.abs(Math.sin(G.time * 3)) * 6);
+  ctx.fillText('🚩', w.x, wy - 8 - Math.abs(Math.sin(G.time * 3)) * 6);
 }
 
 const BUILDING_STYLE = {
@@ -1923,7 +2150,8 @@ function drawGhost(ctx, G) {
     // Dragging a fence: preview the whole run, green where it can go.
     for (const seg of G.fenceLine) {
       ctx.fillStyle = seg.ok ? 'rgba(110,220,120,.45)' : 'rgba(235,90,90,.5)';
-      rr(ctx, seg.tx * TILE + 3, seg.ty * TILE + 3, TILE - 6, TILE - 6, 7); ctx.fill();
+      const segLift = Math.round(tileHeight(G.world, seg.tx, seg.ty)) * ELEV;
+      rr(ctx, seg.tx * TILE + 3, seg.ty * TILE + 3 - segLift, TILE - 6, TILE - 6, 7); ctx.fill();
     }
     const mid = G.fenceLine[Math.floor(G.fenceLine.length / 2)];
     ctx.font = 'bold 15px Trebuchet MS, sans-serif'; ctx.textAlign = 'center';
@@ -1935,6 +2163,8 @@ function drawGhost(ctx, G) {
     return;
   }
   const w = (g.w || st.w) * TILE, h = (g.h || st.h) * TILE;
+  // the ghost sits on the terrace it would be built on
+  ctx.save(); ctx.translate(0, -Math.round(tileHeight(G.world, g.tx, g.ty)) * ELEV);
   ctx.fillStyle = g.ok ? 'rgba(110,220,120,.4)' : 'rgba(235,90,90,.45)';
   rr(ctx, g.tx * TILE, g.ty * TILE, w, h, 8); ctx.fill();
   // footprint grid so the occupied tiles are unambiguous
@@ -1955,6 +2185,7 @@ function drawGhost(ctx, G) {
   const rotHint = (g.w || st.w) !== (g.h || st.h) ? ' · R rotate' : '';
   ctx.fillText(g.ok ? `${st.name} — click to build${rotHint}` : 'Cannot build here',
     g.tx * TILE + w / 2, g.ty * TILE - 10);
+  ctx.restore();
 }
 
 // Red demolition marker over the hovered self-built building / road tile.
@@ -2148,8 +2379,10 @@ export function drawMinimap(ctx, G) {
   for (let y = 0; y < MH; y++) for (let x = 0; x < MW; x++) {
     const t = G.world.tiles[y * MW + x];
     if (t === T.WATER) continue;
+    const mh = Math.round(tileHeight(G.world, x, y));
     ctx.fillStyle = t === T.SAND ? '#f2dfae' : t === T.SOIL || t === T.SOIL_WET ? '#b07a4e'
-      : t === T.ROAD || t === T.PLAZA || t === T.BRIDGE ? '#e2cf9f' : '#8fce7c';
+      : t === T.ROAD || t === T.PLAZA || t === T.BRIDGE ? '#e2cf9f'
+      : mh >= 2 ? '#a9d487' : mh >= 1 ? '#93c474' : '#82bb6b';
     ctx.fillRect(x * TILE * sx, y * TILE * sy, TILE * sx + 1, TILE * sy + 1);
   }
   ctx.fillStyle = '#c65a4a';

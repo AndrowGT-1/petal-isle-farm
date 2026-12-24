@@ -4,7 +4,7 @@
 // tame and ride the pony, and finish the mayor's quest chain.
 
 import { ITEMS, CROPS, RECIPES, BUILDINGS, QUESTS, NPC_LINES, MERCHANT_NAMES, ANIMAL_SHOP } from './data.js';
-import { TILE, MW, MH, T, buildWorld, tileAt, walkable, heightAt, tileHeight } from './world.js';
+import { TILE, MW, MH, T, buildWorld, tileAt, walkable, heightAt, tileHeight, rampAt } from './world.js';
 import { drawWorld, drawMinimap, drawInterior, INTERIOR, interiorKind,
          buildingStyle, SQUASH, invalidateGround } from './render.js';
 
@@ -162,11 +162,12 @@ const SOLID_OBJECTS = {
 };
 function solidAt(x, y, r = 12, fromX, fromY) {
   if (!walkable(G.world, x, y + 8)) return true;
-  // steep terrain step = cliff face, unless on a road/plaza cut
+  // A full storey step is a cliff face: blocked everywhere, roads at the
+  // terrace foot included. Ramps slope gradually (heightAt inside a ramp
+  // tile), so they pass this check step by step.
   if (fromX !== undefined) {
     const dh = Math.abs(heightAt(G.world, x, y) - heightAt(G.world, fromX, fromY));
-    const t = tileAt(G.world, x, y);
-    if (dh > 0.55 && ![T.ROAD, T.PLAZA, T.BRIDGE, T.STONE_ROAD].includes(t)) return true;
+    if (dh > 0.55) return true;
   }
   for (const b of G.world.buildings) {
     if (b.type === 'gate') continue;   // gates are walk-through
@@ -246,10 +247,13 @@ function findPath(sx, sy, tx, ty) {
     const p = path[i];
     let clear = true;
     const steps = Math.ceil(Math.hypot(p.x - anchor.x, p.y - anchor.y) / 14);
+    let prevX = anchor.x, prevY = anchor.y;
     for (let s = 1; s < steps; s++) {
       const ix = anchor.x + (p.x - anchor.x) * s / steps;
       const iy = anchor.y + (p.y - anchor.y) * s / steps;
-      if (solidAt(ix, iy, 10)) { clear = false; break; }
+      // a shortcut must not cut across a cliff corner either
+      if (solidAt(ix, iy, 10, prevX, prevY)) { clear = false; break; }
+      prevX = ix; prevY = iy;
     }
     if (!clear) { smooth.push(path[i - 1]); anchor = path[i - 1]; }
   }
@@ -282,7 +286,7 @@ function updatePlayer(dt) {
     // slopes: climbing is slower, descending a little faster
     const dh = heightAt(G.world, p.x + mx / len * 30, p.y + my / len * 30)
              - heightAt(G.world, p.x, p.y);
-    const slope = Math.max(0.62, Math.min(1.18, 1 - dh * 0.55));
+    const slope = Math.max(0.68, Math.min(1.15, 1 - dh * 0.38));
     let speed = p.speed * (G.keys.shift ? 1.55 : 1) * (p.riding ? 1.9 : 1) * (onRoad ? 1.25 : 1) * slope;
     tryMove(p, mx / len * speed * dt, my / len * speed * dt);
     p.dir = Math.atan2(my, mx);
@@ -991,11 +995,13 @@ function ghostOk(type, tx, ty) {
     const t = G.world.tiles[y * MW + x];
     if (t === T.WATER || t === T.SOIL || t === T.SOIL_WET) return false;
     if (type !== 'road' && (t === T.ROAD || t === T.BRIDGE)) return false;
+    if (rampAt(G.world, x, y)) return false;   // never build over a ramp
     const th = tileHeight(G.world, x, y);
     hMin = Math.min(hMin, th); hMax = Math.max(hMax, th);
   }
-  // buildings need a level terrace, not a hillside (roads may climb)
-  if (type !== 'road' && type !== 'fence' && hMax - hMin > 0.55) return false;
+  // Buildings need one level terrace under the whole footprint (a plateau
+  // top is fine, a cliff edge is not); fences and roads may follow ground.
+  if (type !== 'road' && type !== 'fence' && hMax - hMin > 0.01) return false;
   for (const b of G.world.buildings) {
     const bs = buildingStyle(b.type);
     if (tx < b.tx + (b.w || bs.w) && tx + w > b.tx && ty < b.ty + (b.h || bs.h) && ty + h > b.ty) return false;
@@ -1035,7 +1041,7 @@ function placeBuilding() {
     if (g.type === 'fence' || g.type === 'gate' || g.type === 'lamp' || g.type === 'flowerbed') { /* decor stays selected */ }
     else { G.buildSel = null; G.buildGhost = null; }
   }
-  refreshHotbar(); toggleBuild(true);
+  refreshHotbar(); toggleBuild(true); saveGame();
 }
 
 // ------------------------------------------------------------------ input
@@ -1384,6 +1390,9 @@ if (scene) {
     fence:   { x: 16 * TILE, y: 22.5 * TILE, zoom: 0.92 },
     station: { x: 48.6 * TILE, y: 41 * TILE, zoom: 1.12 },
     island:  { x: 36 * TILE, y: 27 * TILE, zoom: 0.46 },
+    terrace: { x: 31 * TILE, y: 13.5 * TILE, zoom: 1.02 },
+    headland:{ x: 59 * TILE, y: 15.5 * TILE, zoom: 1.02 },
+    shore:   { x: 24 * TILE, y: 44.5 * TILE, zoom: 1.05 },
   }[scene] || { x: 16.5 * TILE, y: 28.5 * TILE, zoom: 1.18 };
   G.player.x = stage.x; G.player.y = stage.y;
   G.cam.x = stage.x; G.cam.y = stage.y; G.cam.zoom = stage.zoom;
