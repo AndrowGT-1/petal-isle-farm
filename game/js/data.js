@@ -69,14 +69,14 @@ export const RECIPES = {
 
 // Buildings the player can place anywhere (free placement, no unlock gates).
 export const BUILDINGS = {
-  mill:      { name: 'Mill',        icon: '🏭', cost: 180, wood: 10, stone: 6,  w: 3, h: 3, roof: '#c98a5a', wall: '#f7e8cf', buildSec: 24, desc: 'Wheat → flour, cane → sugar' },
-  dairy:     { name: 'Dairy',       icon: '🧀', cost: 260, wood: 12, stone: 8,  w: 3, h: 3, roof: '#7ab5d6', wall: '#eef6fb', buildSec: 30, desc: 'Milk + salt → cheese' },
+  mill:      { name: 'Mill',        icon: '🏭', cost: 180, wood: 10, stone: 6,  w: 3, h: 3, roof: '#d9764a', wall: '#fff3df', buildSec: 24, desc: 'Wheat → flour, cane → sugar' },
+  dairy:     { name: 'Dairy',       icon: '🧀', cost: 260, wood: 12, stone: 8,  w: 3, h: 3, roof: '#6fa8d8', wall: '#eef6fb', buildSec: 30, desc: 'Milk + salt → cheese' },
   bakery:    { name: 'Bakery',      icon: '🥐', cost: 320, wood: 14, stone: 10, w: 3, h: 3, roof: '#e57ba0', wall: '#fff0f5', buildSec: 34, desc: 'Flour + egg + sugar → cake' },
-  textile:   { name: 'Textile',     icon: '🧶', cost: 300, wood: 12, stone: 8,  w: 3, h: 3, roof: '#9a7ec8', wall: '#f3eefb', buildSec: 32, desc: 'Wool → sweaters, cotton → cloth' },
+  textile:   { name: 'Textile',     icon: '🧶', cost: 300, wood: 12, stone: 8,  w: 3, h: 3, roof: '#b18fd9', wall: '#f7f1fd', buildSec: 32, desc: 'Wool → sweaters, cotton → cloth' },
   jamshop:   { name: 'Jam Shop',    icon: '🫙', cost: 220, wood: 10, stone: 6,  w: 3, h: 3, roof: '#d65a6f', wall: '#fdeef0', buildSec: 26, desc: 'Berries + sugar → jam' },
-  warehouse: { name: 'Warehouse',   icon: '📦', cost: 150, wood: 16, stone: 4,  w: 3, h: 2, roof: '#8a6a45', wall: '#e8dcc4', buildSec: 20, desc: '+80 storage, workers haul here' },
+  warehouse: { name: 'Warehouse',   icon: '📦', cost: 150, wood: 16, stone: 4,  w: 3, h: 2, roof: '#a8743f', wall: '#f0e2c8', buildSec: 20, desc: '+80 storage, workers haul here' },
   coop:      { name: 'Chicken Coop',icon: '🐔', cost: 120, wood: 12, stone: 2,  w: 3, h: 2, roof: '#e8a13c', wall: '#fdf3dd', buildSec: 18, desc: 'Hens lay eggs faster' },
-  barn:      { name: 'Barn',        icon: '🏠', cost: 240, wood: 20, stone: 6,  w: 4, h: 3, roof: '#c65a4a', wall: '#fbe9e4', buildSec: 30, desc: 'Cows & sheep produce faster' },
+  barn:      { name: 'Barn',        icon: '🏠', cost: 240, wood: 20, stone: 6,  w: 4, h: 3, roof: '#c94f42', wall: '#fbe9e4', buildSec: 30, desc: 'Cows & sheep produce faster' },
   fence:     { name: 'Fence',       icon: '🚧', cost: 4,   wood: 1,  stone: 0,  w: 1, h: 1, roof: '#b08954', wall: '#d9b57f', buildSec: 2,  desc: 'Keeps animals cosy' },
   road:      { name: 'Stone Road',  icon: '🛣️', cost: 3,   wood: 0,  stone: 1,  w: 1, h: 1, roof: '#cbbfa8', wall: '#e5dcc8', buildSec: 1,  desc: 'Walk & ride faster on roads' },
   lamp:      { name: 'Garden Lamp', icon: '🏮', cost: 25,  wood: 2,  stone: 1,  w: 1, h: 1, roof: '#f2b84b', wall: '#fff3d6', buildSec: 4,  desc: 'Glows at night' },

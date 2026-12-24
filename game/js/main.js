@@ -5,7 +5,7 @@
 
 import { ITEMS, CROPS, RECIPES, BUILDINGS, QUESTS, NPC_LINES, MERCHANT_NAMES } from './data.js';
 import { TILE, MW, MH, T, buildWorld, tileAt, walkable } from './world.js';
-import { drawWorld, drawMinimap, buildingStyle } from './render.js';
+import { drawWorld, drawMinimap, buildingStyle, SQUASH, invalidateGround } from './render.js';
 
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
@@ -18,7 +18,7 @@ const G = {
   started: false, time: 0, day: 1, hour: 8, night: 0, dusk: 0, weather: 'sunny',
   world: buildWorld(), crops: new Map(), effects: [], floaters: [], workers: [],
   player: { x: 20 * TILE, y: 29 * TILE, dir: 0, moving: false, riding: false, speed: 215 },
-  cam: { x: 20 * TILE, y: 29 * TILE, zoom: 1 },
+  cam: { x: 20 * TILE, y: 29 * TILE, zoom: 1.18 },
   coins: 260, inv: { wheat: 4, carrot: 3, wood: 12, stone: 6, egg: 2 },
   mode: 'walk', waypoint: null, questTarget: null, nearLabel: '', near: null,
   merchant: { present: false, kind: 'raw', name: '', x: 52 * TILE, y: 40 * TILE, stayT: 0, nextIn: 75, orders: [] },
@@ -577,6 +577,7 @@ function placeBuilding() {
   G.coins -= st.cost; spend('wood', st.wood); spend('stone', st.stone);
   if (g.type === 'road') {
     G.world.tiles[g.ty * MW + g.tx] = T.STONE_ROAD;
+    invalidateGround();
     burst(g.tx * TILE + 20, g.ty * TILE + 10, '🛣️'); sfx.thud();
   } else {
     G.world.buildings.push({ type: g.type, tx: g.tx, ty: g.ty, x: g.tx * TILE, y: g.ty * TILE,
@@ -593,8 +594,9 @@ function screenToWorld(e) {
   const r = canvas.getBoundingClientRect();
   const sx = (e.clientX - r.left) / r.width * canvas.width;
   const sy = (e.clientY - r.top) / r.height * canvas.height;
+  // Y is divided by SQUASH to match the oblique ground plane in render.js.
   return { x: G.cam.x + (sx - canvas.width / 2) / G.cam.zoom,
-           y: G.cam.y + (sy - canvas.height / 2) / G.cam.zoom, sx, sy };
+           y: G.cam.y + (sy - canvas.height / 2) / (G.cam.zoom * SQUASH), sx, sy };
 }
 canvas.addEventListener('mousemove', e => {
   const w = screenToWorld(e); G.mouse = w;
@@ -616,7 +618,7 @@ canvas.addEventListener('click', e => {
 });
 canvas.addEventListener('wheel', e => {
   e.preventDefault();
-  G.cam.zoom = clamp(G.cam.zoom * (e.deltaY < 0 ? 1.12 : 0.89), 0.42, 1.9);
+  G.cam.zoom = clamp(G.cam.zoom * (e.deltaY < 0 ? 1.12 : 0.89), 0.42, 2.3);
 }, { passive: false });
 $('minimap').addEventListener('click', e => {
   const r = e.target.getBoundingClientRect();
@@ -716,7 +718,7 @@ function frame(now) {
   } else {
     // menu backdrop: slow scenic pan across the island
     G.time += dt;
-    G.cam.zoom = 0.62;
+    G.cam.zoom = 0.74;
     G.cam.x = MW * TILE / 2 + Math.sin(G.time * 0.07) * 420;
     G.cam.y = MH * TILE / 2 + Math.cos(G.time * 0.05) * 240;
     G.night = 0; G.dusk = 0.35;
@@ -730,13 +732,13 @@ $('btnPlay').onclick = () => {
   G.started = true;
   $('menu').classList.add('hidden');
   $('hud').classList.remove('hidden');
-  G.cam.zoom = 1; G.cam.x = G.player.x; G.cam.y = G.player.y;
+  G.cam.zoom = 1.18; G.cam.x = G.player.x; G.cam.y = G.player.y;
   refreshHotbar(); refreshHud(); updateQuestBox();
   sfx.fanfare();
   toast('🌸 Welcome to Petal Isle! Follow the dashed route to Mayor Momo.', 5);
 };
 $('btnHow').onclick = () => { $('menu').classList.add('hidden'); $('hud').classList.remove('hidden');
-  G.started = true; G.cam.zoom = 1; refreshHotbar(); updateQuestBox(); openHelp(); };
+  G.started = true; G.cam.zoom = 1.18; refreshHotbar(); updateQuestBox(); openHelp(); };
 
 // Debug/testing hook (also handy for screenshot staging).
 window.PETAL = G;
@@ -754,11 +756,11 @@ if (scene) {
   const mill = G.world.buildings.find(b => b.type === 'mill');
   if (mill) { mill.queue.push({ out: 'flour', t: 6, total: 14 }); mill.done.push('sugar'); }
   const stage = {
-    farm:    { x: 15 * TILE, y: 30 * TILE, zoom: 1.05 },
-    village: { x: 35 * TILE, y: 33 * TILE, zoom: 0.95 },
-    station: { x: 50 * TILE, y: 39 * TILE, zoom: 1.0 },
+    farm:    { x: 16 * TILE, y: 28 * TILE, zoom: 1.22 },
+    village: { x: 35 * TILE, y: 32 * TILE, zoom: 1.08 },
+    station: { x: 50 * TILE, y: 38 * TILE, zoom: 1.12 },
     island:  { x: 36 * TILE, y: 27 * TILE, zoom: 0.46 },
-  }[scene] || { x: 20 * TILE, y: 29 * TILE, zoom: 1 };
+  }[scene] || { x: 20 * TILE, y: 29 * TILE, zoom: 1.18 };
   G.player.x = stage.x; G.player.y = stage.y;
   G.cam.x = stage.x; G.cam.y = stage.y; G.cam.zoom = stage.zoom;
   G.waypoint = { x: 52 * TILE, y: 39 * TILE };

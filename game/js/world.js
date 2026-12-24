@@ -55,23 +55,50 @@ export function buildWorld() {
   // Main routes: farm -> village -> station, village -> lighthouse, farm -> beach.
   roadH(18, 52, 33); roadV(12, 33, 35); roadV(33, 45, 20); roadH(20, 35, 45);
   roadV(33, 40, 52); roadH(35, 46, 14); roadV(8, 14, 35);
-  for (let i = 0; i < 40; i++) { const x = 6 + Math.floor(rnd() * 60), y = 6 + Math.floor(rnd() * 42);
-    if (at(x, y) === T.GRASS) set(x, y, T.FLOWER); }
+  for (let i = 0; i < 260; i++) { const x = 5 + Math.floor(rnd() * 62), y = 5 + Math.floor(rnd() * 44);
+    if (at(x, y) === T.GRASS || at(x, y) === T.GRASS2) set(x, y, T.FLOWER); }
 
   const objects = [];   // trees, rocks, decorations: {kind,x,y,hp}
   const addObj = (kind, x, y) => objects.push({ kind, x: x * TILE + TILE / 2, y: y * TILE + TILE / 2, tx: x, ty: y, hp: 3, shake: 0 });
   const free = (x, y) => { const t = at(x, y); return t === T.GRASS || t === T.GRASS2 || t === T.FLOWER; };
   // Pine forest (north-west), orchard (north), scattered trees & rocks.
-  for (let i = 0; i < 46; i++) { const x = 6 + Math.floor(rnd() * 16), y = 6 + Math.floor(rnd() * 14); if (free(x, y)) addObj('pine', x, y); }
-  for (let i = 0; i < 14; i++) { const x = 24 + Math.floor(rnd() * 12), y = 8 + Math.floor(rnd() * 7); if (free(x, y)) addObj('apple', x, y); }
-  for (let i = 0; i < 95; i++) { const x = 5 + Math.floor(rnd() * 62), y = 5 + Math.floor(rnd() * 44);
-    if (free(x, y)) addObj(pick(['tree', 'tree', 'tree', 'sakura', 'rock', 'bush', 'mushroom']), x, y); }
-  for (let i = 0; i < 5; i++) { const x = 40 + Math.floor(rnd() * 14), y = 18 + Math.floor(rnd() * 10); if (free(x, y)) addObj('beehive', x, y); }
+  // Density is deliberate: the reference island is lush and busy everywhere,
+  // so trees, flower clumps and farm clutter fill most of the grass.
+  for (let i = 0; i < 80; i++) { const x = 5 + Math.floor(rnd() * 18), y = 5 + Math.floor(rnd() * 16); if (free(x, y)) addObj('pine', x, y); }
+  for (let i = 0; i < 30; i++) { const x = 23 + Math.floor(rnd() * 14), y = 7 + Math.floor(rnd() * 8); if (free(x, y)) addObj(pick(['apple', 'apple', 'sakura']), x, y); }
+  for (let i = 0; i < 230; i++) { const x = 5 + Math.floor(rnd() * 62), y = 5 + Math.floor(rnd() * 44);
+    if (free(x, y)) addObj(pick(['tree', 'tree', 'tree', 'sakura', 'apple', 'rock', 'bush', 'bush', 'mushroom']), x, y); }
+  for (let i = 0; i < 9; i++) { const x = 38 + Math.floor(rnd() * 16), y = 17 + Math.floor(rnd() * 11); if (free(x, y)) addObj('beehive', x, y); }
+  // Ground clutter: flower clumps, lavender, sunflowers, barrels, hay, crates,
+  // lamps, stumps and signs — pure decoration, walk-through, no interaction.
+  const clutter = ['flowers', 'flowers', 'flowers', 'flowers', 'lavender', 'sunflower', 'tuft', 'tuft', 'tuft',
+    'barrel', 'hay', 'lamp', 'stump', 'pumpkins', 'trough', 'flowers'];
+  for (let i = 0; i < 420; i++) { const x = 5 + Math.floor(rnd() * 62), y = 5 + Math.floor(rnd() * 44);
+    if (free(x, y)) addObj(pick(clutter), x, y); }
+  // Extra clutter hugging the farm, village and station so built-up areas
+  // read as lived-in rather than empty lawns between buildings.
+  for (let i = 0; i < 90; i++) { const x = 8 + Math.floor(rnd() * 20), y = 15 + Math.floor(rnd() * 27);
+    if (free(x, y)) addObj(pick(clutter), x, y); }
+  for (let i = 0; i < 70; i++) { const x = 28 + Math.floor(rnd() * 30), y = 22 + Math.floor(rnd() * 20);
+    if (free(x, y)) addObj(pick(clutter), x, y); }
+  // Bamboo + sakura grove around the hot spring, palms of colour by the beach.
+  for (let i = 0; i < 16; i++) { const x = 42 + Math.floor(rnd() * 11), y = 9 + Math.floor(rnd() * 9);
+    if (free(x, y)) addObj(pick(['bamboo', 'bamboo', 'sakura']), x, y); }
+  for (let i = 0; i < 12; i++) { const x = 16 + Math.floor(rnd() * 16), y = 42 + Math.floor(rnd() * 6);
+    if (free(x, y)) addObj(pick(['sakura', 'tree', 'sunflower']), x, y); }
   // Pasture fence line so the animals read as a farm, not a lawn.
   for (let x = 9; x <= 23; x++) { if (free(x, 19)) addObj('fence', x, 19); if (free(x, 25)) addObj('fence', x, 25); }
   // Landmark props.
   addObj('windmill', 35, 7); addObj('lighthouse', 63, 12); addObj('waterfall', 57, 4);
   addObj('hotspring', 46, 11); addObj('pier', 24, 48); addObj('well', 35, 31);
+  // Village clock tower + market stalls + scarecrow: the reference scene's
+  // storytelling props, placed on the plaza / field edge by hand.
+  addObj('clocktower', 34, 28);
+  addObj('stall', 32, 33); addObj('stall', 38, 33); addObj('stall', 35, 35);
+  addObj('scarecrow', 19, 28); addObj('scarecrow', 8, 39);
+  addObj('signpost', 21, 32); addObj('signpost', 34, 32); addObj('signpost', 50, 35);
+  addObj('trough', 15, 23); addObj('trough', 27, 22);
+  addObj('umbrella', 22, 46); addObj('umbrella', 27, 47);
 
   const buildings = [];  // placed/prebuilt: {type,x,y,w,h,queue,done,buildT,level}
   const addB = (type, x, y, prebuilt = true) => buildings.push({
