@@ -14,13 +14,13 @@ import { BUILDINGS, CROPS, ITEMS } from './data.js';
 
 // Vertical squash that fakes the oblique camera. main.js screenToWorld uses
 // the same factor so mouse picking stays aligned with what is drawn.
-export const SQUASH = 0.84;
+export const SQUASH = 0.74;
 
 // Visual lift per terrain storey. Logical positions never change; things
 // on a terrace are simply drawn higher, with a cliff face where the
 // ground drops a level. 27px against a 40px tile makes one storey read
 // at a glance without swallowing the flat at the terrace foot.
-export const ELEV = 27;
+export const ELEV = 33;
 // Sprite lift, clamped so things at the water's edge (waterfall, pier, a
 // swimming duck) sit in the shallows instead of sinking a full storey.
 export function elevAt(G, x, y) { return Math.max(-0.35, heightAt(G.world, x, y)) * ELEV; }
@@ -46,20 +46,65 @@ function spriteReady(name) {
   const img = SPRITES[name];
   return !!(img && img.complete && img.naturalWidth > 0);
 }
+// Warm colour grade, baked once per sprite into an offscreen canvas:
+// the raw art (trees especially) is darker/cooler than the concept's
+// sunlit pastel, and per-frame ctx.filter on a hundred sprites stalls
+// software rendering — so grade once, draw the cached canvas forever.
+const GRADED = {};
+const DARK_ART = new Set(['tree','pine','sakura','apple','peach','pear','lavender','sunflower']);
+function gradedSprite(name) {
+  if (GRADED[name]) return GRADED[name];
+  const img = SPRITES[name];
+  if (!spriteReady(name)) return img;
+  const c = document.createElement('canvas');
+  c.width = img.naturalWidth; c.height = img.naturalHeight;
+  const g = c.getContext('2d');
+  // Pines get the strongest lift: the raw art is near-black blue-green,
+  // far outside the concept's sunlit palette — contrast is dropped too
+  // so the shadow tiers open up instead of clipping to black.
+  g.filter = name === 'pine'
+    ? 'brightness(1.42) contrast(0.90) saturate(1.18) sepia(0.18) hue-rotate(-12deg)'
+    : DARK_ART.has(name)
+    ? 'brightness(1.40) contrast(0.94) saturate(1.34) sepia(0.18) hue-rotate(-10deg)'
+    : 'brightness(1.07) saturate(1.16) sepia(0.08)';
+  g.drawImage(img, 0, 0);
+  // The tree art itself is black/white/blue (snowy pine, pale canopy) —
+  // brightness alone can never make it sunlit green. A source-atop
+  // green glaze re-colours canopy and shadow tiers together while the
+  // painted shading underneath still shows through; a warm soft-light
+  // pass then puts it in the same sunlight as the meadow.
+  const GREEN_GLAZE = { pine: 0.64, tree: 0.54, apple: 0.50, peach: 0.44, pear: 0.50 };
+  if (GREEN_GLAZE[name]) {
+    g.globalCompositeOperation = 'source-atop';
+    g.fillStyle = `rgba(56,148,68,${GREEN_GLAZE[name]})`;
+    g.fillRect(0, 0, c.width, c.height);
+    // warm sunlight glaze (source-atop again: blend modes like
+    // soft-light would fill the transparent surround opaque)
+    g.fillStyle = 'rgba(255,220,150,.16)';
+    g.fillRect(0, 0, c.width, c.height);
+    g.globalCompositeOperation = 'source-over';
+  }
+  GRADED[name] = c;
+  return c;
+}
 // Draw a sprite anchored at bottom-centre (cx, baseY = feet on the ground).
 // The sprite art is already oblique, so we counter the ground SQUASH instead
 // of stretching it: on screen the art keeps its true proportions.
 // opts: { flip, alpha, rot }.
 function drawSpriteW(ctx, name, cx, baseY, w, opts = {}) {
   if (!spriteReady(name)) return false;
-  const img = SPRITES[name];
-  const h = w * img.naturalHeight / img.naturalWidth;
+  const img = gradedSprite(name);
+  const h = w * img.height / img.width;
   ctx.save();
   ctx.translate(cx, baseY);
   ctx.scale(1, 1 / SQUASH);
   if (opts.rot) ctx.rotate(opts.rot);
   if (opts.flip) ctx.scale(-1, 1);
   if (opts.alpha !== undefined) ctx.globalAlpha = opts.alpha;
+  // No per-sprite canvas filter (a hundred filtered sprites a frame
+  // stalls software rendering); the ground washes + light overlays in
+  // drawWorld grade the whole scene into one warm light instead.
+  ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(img, -w / 2, -h, w, h);
   ctx.restore();
   return true;
@@ -79,69 +124,165 @@ function spriteTopY(name, baseY, h) { return baseY - h / SQUASH; }
 // walk/work/idle poses. No whole-sprite rocking: legs stride, arms swing
 // against them, heads nod and graze, tails wag, wings flap.
 // Part = [x0, y0, x1, y1, jointX, jointY] in normalised sprite coords.
-function drawSpritePart(ctx, name, cx, baseY, totalH, part, angle, flip) {
-  const img = SPRITES[name];
-  const scale = totalH / img.naturalHeight;
+function drawSpritePart(ctx, name, cx, baseY, totalH, part, angle, flip, anchor) {
+  const img = gradedSprite(name);
+  const scale = totalH / img.height;
   const [x0, y0, x1, y1, jx, jy] = part;
   ctx.save();
   ctx.translate(cx, baseY);
   ctx.scale(flip ? -1 : 1, 1 / SQUASH);
-  ctx.translate((jx - 0.5) * img.naturalWidth * scale, -(1 - jy) * totalH);
+  // anchor: a parent joint (knee/elbow/ankle) already moved by its parent
+  // bone, in unflipped sprite-normalised coords — the child bone hangs
+  // from where the parent actually carried it, not from the rest pose.
+  if (anchor) ctx.translate((anchor[0] - 0.5) * img.width * scale, -(1 - anchor[1]) * totalH);
+  else ctx.translate((jx - 0.5) * img.width * scale, -(1 - jy) * totalH);
   if (angle) ctx.rotate(angle);
+  // No per-part canvas filter: hundreds of rig slices a frame would
+  // force a software raster each. The island washes grade the scene.
+  ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(img,
-    x0 * img.naturalWidth, y0 * img.naturalHeight,
-    (x1 - x0) * img.naturalWidth, (y1 - y0) * img.naturalHeight,
-    -(jx - x0) * img.naturalWidth * scale, -(jy - y0) * totalH,
-    (x1 - x0) * img.naturalWidth * scale, (y1 - y0) * totalH);
+    x0 * img.width, y0 * img.height,
+    (x1 - x0) * img.width, (y1 - y0) * img.height,
+    -(jx - x0) * img.width * scale, -(jy - y0) * totalH,
+    (x1 - x0) * img.width * scale, (y1 - y0) * totalH);
   ctx.restore();
 }
+// True two-bone limbs: shoulder→elbow→forearm, hip→knee→shin→ankle→foot.
+// Each child slice is anchored where its parent bone carried the joint.
 const PERSON_PARTS = {
-  legL:  [0.27, 0.58, 0.53, 1.00, 0.40, 0.63],
-  legR:  [0.47, 0.58, 0.73, 1.00, 0.60, 0.63],
-  armL:  [0.00, 0.32, 0.27, 0.71, 0.20, 0.37],
-  armR:  [0.73, 0.32, 1.00, 0.71, 0.80, 0.37],
+  thighL: [0.27, 0.56, 0.53, 0.80, 0.40, 0.62],
+  shinL:  [0.28, 0.76, 0.52, 0.94, 0.40, 0.79],
+  footL:  [0.26, 0.90, 0.54, 1.00, 0.40, 0.925],
+  thighR: [0.47, 0.56, 0.73, 0.80, 0.60, 0.62],
+  shinR:  [0.48, 0.76, 0.72, 0.94, 0.60, 0.79],
+  footR:  [0.46, 0.90, 0.74, 1.00, 0.60, 0.925],
+  upperL: [0.00, 0.31, 0.28, 0.54, 0.20, 0.36],
+  foreL:  [0.02, 0.50, 0.28, 0.71, 0.17, 0.52],
+  upperR: [0.72, 0.31, 1.00, 0.54, 0.80, 0.36],
+  foreR:  [0.72, 0.50, 1.00, 0.71, 0.83, 0.52],
   torso: [0.13, 0.29, 0.87, 0.71, 0.50, 0.67],
   head:  [0.11, 0.00, 0.89, 0.43, 0.50, 0.39],
 };
+// Where a joint ends up after its parent rotates by `angle` (sprite coords,
+// y down; canvas rotation in the squashed space, close enough for chibi).
+function jointAfter(joint, pivot, angle) {
+  const dx = joint[0] - pivot[0], dy = (joint[1] - pivot[1]) * 1.55;
+  const c = Math.cos(angle), s = Math.sin(angle);
+  return [pivot[0] + dx * c - dy * s / 1.55, pivot[1] + (dx * s + dy * c) / 1.55];
+}
 // Pose angles for a person. action: idle | walk | work | hammer | water | fish
 function personPose(action, t, moving) {
   const ph = t * 10;
   if (moving || action === 'walk') {
-    const s = Math.sin(ph);
-    return { legL: s * 0.58, legR: -s * 0.58, armL: -s * 0.48, armR: s * 0.48,
-      torso: 0.05 + Math.sin(ph * 2) * 0.02, head: -0.04 + Math.sin(ph * 2 + 1) * 0.03 };
+    const s = Math.sin(ph), lift = Math.max(0, Math.cos(ph));
+    // Bigger stride, counter-swinging arms, torso lean into the step and
+    // a head that bobs twice per cycle — readable at gameplay distance.
+    // Knees bend most while the leg swings through, ankles toe-off then
+    // level for landing; elbows stay softly bent and pump with the stride.
+    const kneeL = Math.max(0, Math.sin(ph - 0.7)) * 0.85 + 0.08;
+    const kneeR = Math.max(0, Math.sin(ph + Math.PI - 0.7)) * 0.85 + 0.08;
+    return { legL: s * 0.66, legR: -s * 0.66, kneeL, kneeR,
+      ankleL: -s * 0.30 - kneeL * 0.35, ankleR: s * 0.30 - kneeR * 0.35,
+      armL: -s * 0.55 - lift * 0.08, armR: s * 0.55 - (1 - lift) * 0.08,
+      elbowL: -0.35 - Math.max(0, s) * 0.45, elbowR: -0.35 - Math.max(0, -s) * 0.45,
+      torso: 0.09 + Math.sin(ph * 2) * 0.035, head: -0.06 + Math.sin(ph * 2 + 1) * 0.05,
+      face: 'happy' };
   }
   if (action === 'work' || action === 'hammer') {
     const chop = Math.pow(Math.sin(t * 6.4) * 0.5 + 0.5, 1.4);  // raise… strike!
     const arm = -1.65 + chop * 1.25;
-    return { legL: 0.16, legR: -0.14, armL: arm + 0.18, armR: arm,
-      torso: 0.10 + chop * 0.14, head: 0.06 + chop * 0.08 };
+    return { legL: 0.16, legR: -0.14, kneeL: 0.22, kneeR: 0.30,
+      ankleL: -0.12, ankleR: -0.18,
+      armL: arm + 0.18, armR: arm,
+      elbowL: -0.55 + chop * 0.40, elbowR: -0.45 + chop * 0.40,
+      torso: 0.10 + chop * 0.14, head: 0.06 + chop * 0.08, face: 'effort' };
   }
   if (action === 'water') {
     const sway = Math.sin(t * 2.6) * 0.16;
-    return { legL: 0.10, legR: -0.10, armL: -0.85 + sway, armR: -0.95 + sway,
-      torso: 0.13, head: 0.10 };
+    return { legL: 0.10, legR: -0.10, kneeL: 0.18, kneeR: 0.24, ankleL: -0.1, ankleR: -0.14,
+      armL: -0.85 + sway, armR: -0.95 + sway, elbowL: -0.5, elbowR: -0.42,
+      torso: 0.13, head: 0.10, face: 'happy' };
   }
   if (action === 'fish') {
     const cast = Math.sin(t * 2.2);
-    return { legL: 0.12, legR: -0.12, armL: -0.55 + cast * 0.14, armR: -0.75 + cast * 0.22,
-      torso: 0.06 + cast * 0.04, head: 0.05 };
+    return { legL: 0.12, legR: -0.12, kneeL: 0.2, kneeR: 0.26, ankleL: -0.1, ankleR: -0.15,
+      armL: -0.55 + cast * 0.14, armR: -0.75 + cast * 0.22,
+      elbowL: -0.62 + cast * 0.18, elbowR: -0.5 + cast * 0.24,
+      torso: 0.06 + cast * 0.04, head: 0.05, face: 'calm' };
   }
   // idle: breathing torso, gentle arm sway, head looking around
-  return { legL: 0.02, legR: -0.02,
+  return { legL: 0.02, legR: -0.02, kneeL: 0.07, kneeR: 0.1, ankleL: -0.04, ankleR: -0.06,
     armL: Math.sin(t * 1.9) * 0.07, armR: Math.sin(t * 1.9 + 0.6) * 0.07,
-    torso: Math.sin(t * 1.9) * 0.016, head: Math.sin(t * 0.65) * 0.055 };
+    elbowL: -0.22 + Math.sin(t * 1.9 + 0.4) * 0.06,
+    elbowR: -0.22 + Math.sin(t * 1.9 + 1) * 0.06,
+    torso: Math.sin(t * 1.9) * 0.016, head: Math.sin(t * 0.65) * 0.055, face: 'calm' };
+}
+// Living face over the painted one: periodic blink, happy arc eyes while
+// walking/watering, effort brows + pursed mouth while chopping. Drawn in
+// head space so it tilts and bobs with the head bone.
+function drawFace(ctx, x, baseY, h, t, flip, pose) {
+  const blink = (t % 3.4) > 3.24;
+  ctx.save();
+  ctx.translate(x, baseY); ctx.scale(flip ? -1 : 1, 1 / SQUASH);
+  ctx.translate(0, -h * 0.73); ctx.rotate(pose.head + pose.torso * 0.5);
+  const u = h / 72, eyeY = 0, eyeDX = 4.6 * u;
+  ctx.lineCap = 'round';
+  if (blink || pose.face === 'happy') {
+    // skin patch over painted eyes, then closed/happy arcs + lashes
+    ctx.fillStyle = '#ffe3cf';
+    for (const s of [-1, 1]) {
+      ctx.beginPath(); ctx.ellipse(s * eyeDX, eyeY, 2.5 * u, 3.1 * u, 0, 0, 6.29); ctx.fill();
+    }
+    ctx.strokeStyle = '#5a3a2a'; ctx.lineWidth = 1.1 * u;
+    for (const s of [-1, 1]) {
+      ctx.beginPath();
+      if (pose.face === 'happy' && !blink) ctx.arc(s * eyeDX, eyeY + 1.3 * u, 2.1 * u, Math.PI * 1.12, Math.PI * 1.88);
+      else ctx.arc(s * eyeDX, eyeY - 1.4 * u, 2.2 * u, Math.PI * 0.14, Math.PI * 0.86);
+      ctx.stroke();
+    }
+  }
+  if (pose.face === 'effort') {
+    ctx.strokeStyle = '#6b4630'; ctx.lineWidth = 1.2 * u;
+    for (const s of [-1, 1]) {           // brows angled down-in: straining
+      ctx.beginPath();
+      ctx.moveTo(s * (eyeDX + 2.8 * u), eyeY - 5.2 * u);
+      ctx.lineTo(s * (eyeDX - 2.2 * u), eyeY - 3.6 * u); ctx.stroke();
+    }
+    ctx.fillStyle = '#a8544a';           // small pursed 'o' mouth
+    ctx.beginPath(); ctx.ellipse(0, 5.8 * u, 1.4 * u, 1.8 * u, 0, 0, 6.29); ctx.fill();
+  }
+  if (pose.face === 'happy') {           // warmer blush + open smile
+    ctx.fillStyle = 'rgba(244,140,160,.5)';
+    for (const s of [-1, 1]) {
+      ctx.beginPath(); ctx.ellipse(s * 8 * u, 3.8 * u, 2.8 * u, 1.7 * u, 0, 0, 6.29); ctx.fill();
+    }
+    ctx.strokeStyle = '#a8544a'; ctx.lineWidth = 1.1 * u;
+    ctx.beginPath(); ctx.arc(0, 4.2 * u, 2.5 * u, Math.PI * 0.15, Math.PI * 0.85); ctx.stroke();
+  }
+  ctx.restore();
 }
 function drawPersonRig(ctx, sprite, x, baseY, h, t, moving, flip, action) {
   if (!spriteReady(sprite)) return false;
   const pose = personPose(action || (moving ? 'walk' : 'idle'), t, moving);
   const P = PERSON_PARTS;
-  drawSpritePart(ctx, sprite, x, baseY, h, P.armL, pose.armL, flip);
-  drawSpritePart(ctx, sprite, x, baseY, h, P.legL, pose.legL, flip);
-  drawSpritePart(ctx, sprite, x, baseY, h, P.legR, pose.legR, flip);
+  const limb = (upper, fore, foot, aUpper, aJoint, aFoot) => {
+    drawSpritePart(ctx, sprite, x, baseY, h, upper, aUpper, flip);
+    const joint = jointAfter([fore[4], fore[5]], [upper[4], upper[5]], aUpper);
+    drawSpritePart(ctx, sprite, x, baseY, h, fore, aUpper + aJoint, flip, joint);
+    if (foot) {
+      const ankle = jointAfter([foot[4], foot[5]], [fore[4], fore[5]], aUpper + aJoint);
+      // ankle anchor must also ride the upper bone's swing
+      const ankle2 = jointAfter(ankle, [upper[4], upper[5]], aUpper);
+      drawSpritePart(ctx, sprite, x, baseY, h, foot, aUpper + aJoint + aFoot, flip, ankle2);
+    }
+  };
+  limb(P.upperL, P.foreL, null, pose.armL, pose.elbowL || 0, 0);
+  limb(P.thighL, P.shinL, P.footL, pose.legL, pose.kneeL || 0, pose.ankleL || 0);
+  limb(P.thighR, P.shinR, P.footR, pose.legR, pose.kneeR || 0, pose.ankleR || 0);
   drawSpritePart(ctx, sprite, x, baseY, h, P.torso, pose.torso, flip);
   drawSpritePart(ctx, sprite, x, baseY, h, P.head, pose.head + pose.torso * 0.5, flip);
-  drawSpritePart(ctx, sprite, x, baseY, h, P.armR, pose.armR, flip);
+  drawFace(ctx, x, baseY, h, t, flip, pose);
+  limb(P.upperR, P.foreR, null, pose.armR, pose.elbowR || 0, 0);
   return true;
 }
 // Simple held tools so work actions read clearly.
@@ -205,9 +346,9 @@ function animalPose(a, t, moving) {
   const wag = Math.sin(t * 6 + a.y * 0.05) * (a.kind === 'dog' || a.kind === 'cat' ? 0.42 : 0.26);
   if (moving) {
     const s = Math.sin(ph);
-    return { legBL: s * 0.52, legFR: s * 0.52, legBR: -s * 0.52, legFL: -s * 0.52,
-      body: Math.sin(ph * 2) * 0.025, head: Math.sin(ph * 2 + 0.8) * 0.07,
-      tail: wag, wing: bird ? Math.abs(Math.sin(ph)) * 0.35 : 0 };
+    return { legBL: s * 0.66, legFR: s * 0.66, legBR: -s * 0.66, legFL: -s * 0.66,
+      body: Math.sin(ph * 2) * 0.04, head: Math.sin(ph * 2 + 0.8) * 0.11 - 0.03,
+      tail: wag * 1.25, wing: bird ? Math.abs(Math.sin(ph)) * 0.55 : 0 };
   }
   if (a.state === 'graze') {
     return { legBL: 0.04, legBR: -0.04, legFL: -0.04, legFR: 0.04,
@@ -245,14 +386,14 @@ function drawAnimalRig(ctx, a, x, baseY, h, t, moving, flip) {
 // south/east cliff faces step down and cool, north/west rims catch light.
 // Shading is quantized to these steps, never a gradient by height.
 const PAL = {
-  grassDark: '#5f9e63', grassMid: '#82bb6b', grassLight: '#a9d487',
-  grassRim: '#c8eaa6', grassLip: '#4e8657',
+  grassDark: '#458f47', grassMid: '#67ad4e', grassLight: '#9fd162',
+  grassRim: '#d2f0a4', grassLip: '#3f8450',
   cliffS: '#9c8288', cliffE: '#7f6874', cliffW: '#b09aa0',
   strata: '#c0aab0', strataDark: '#6b5462',
-  sand: '#f2dfae', sandDark: '#ecd6a2', sandWet: '#dfc493',
-  road: '#e6d3a4', roadDark: '#cbb27f', plaza: '#ecd9b8',
-  waterDeep: '#4ea6cf', waterMid: '#63bce2', waterShallow: '#a5dff0',
-  soil: '#9c6b3f', soilWet: '#7a4e2c',
+  sand: '#f7e3ac', sandDark: '#f0d48e', sandWet: '#e3bd7d',
+  road: '#ecd3a0', roadDark: '#cda96e', plaza: '#f2ddb2',
+  waterDeep: '#1f9ec4', waterMid: '#35bcd9', waterShallow: '#9fe8ef',
+  soil: '#a06a38', soilWet: '#7c4c24',
 };
 const SAND_TONES = [PAL.sand, PAL.sandDark];
 const WATER_TONES = [PAL.waterMid, PAL.waterDeep];
@@ -275,8 +416,15 @@ function blob(ctx, x, y, rx, ry, wob, seed) {
   ctx.closePath();
 }
 function shadow(ctx, x, y, rx) {
-  ctx.fillStyle = 'rgba(52,74,38,.26)';
-  ctx.beginPath(); ctx.ellipse(x + rx * 0.18, y, rx, rx * 0.34, 0, 0, 6.29); ctx.fill();
+  // Two-layer contact shadow (soft cast to the south-east + dark core at
+  // the feet) — this is what plants sprites into the ground plane and
+  // gives the 2.5D scene its depth separation.
+  ctx.fillStyle = 'rgba(74,72,34,.26)';
+  ctx.beginPath(); ctx.ellipse(x + rx * 0.46, y + rx * 0.14, rx * 1.28, rx * 0.42, 0, 0, 6.29); ctx.fill();
+  ctx.fillStyle = 'rgba(52,66,30,.42)';
+  ctx.beginPath(); ctx.ellipse(x + rx * 0.16, y, rx * 0.84, rx * 0.29, 0, 0, 6.29); ctx.fill();
+  ctx.fillStyle = 'rgba(255,244,196,.16)';
+  ctx.beginPath(); ctx.ellipse(x - rx * 0.42, y - rx * 0.10, rx * 0.55, rx * 0.20, 0, 0, 6.29); ctx.fill();
 }
 function hash(x, y) { let n = (x * 374761393 + y * 668265263) ^ 0x5bf03635; n = (n ^ (n >> 13)) * 1274126177; return ((n ^ (n >> 16)) >>> 0) / 4294967295; }
 // Smooth low-frequency value noise: tone drifts span many tiles, so the
@@ -287,22 +435,78 @@ function vnoise(x, y) {
   return (hash(xi, yi) * (1 - u) + hash(xi + 1, yi) * u) * (1 - v)
        + (hash(xi, yi + 1) * (1 - u) + hash(xi + 1, yi + 1) * u) * v;
 }
+// One broken painterly brush stroke (NE-SW, the concept's ground grain).
+// All large-area tone work is built from these short strokes with gaps
+// between them — filled ellipses were reading as stickers on the grass.
+function brushStroke(ctx, x, y, len, lw, style, seed) {
+  const a = -0.62 + (hash(seed, 7) - 0.5) * 0.35;      // ~-35 degrees
+  const dx = Math.cos(a) * len / 2, dy = Math.sin(a) * len / 2;
+  ctx.strokeStyle = style; ctx.lineWidth = lw; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(x - dx, y - dy);
+  ctx.quadraticCurveTo(x + (hash(seed, 11) - 0.5) * 5, y + (hash(seed, 13) - 0.5) * 5,
+    x + dx, y + dy);
+  ctx.stroke();
+}
+// Leafy puff cluster for shrub mounds / flowerbeds: many small overlapping
+// leaf circles in three greens, lit upper-left — volume without one big
+// solid ellipse silhouette.
+function leafPuffs(ctx, x, y, r, seed, flowerCol) {
+  const greens = ['#3f7d44', '#4e9450', '#67b45e', '#8fce6e'];
+  for (let i = 0; i < 14; i++) {
+    const a = hash(seed + i, 21) * 6.283, d = hash(seed, 23 + i) * r * 0.78;
+    const px = x + Math.cos(a) * d, py = y + Math.sin(a) * d * 0.52 - d * 0.18;
+    const lr = r * (0.30 + hash(seed + i, 29) * 0.22);
+    ctx.fillStyle = greens[Math.min(3, Math.floor(hash(seed + i, 31) * 4))];
+    ctx.beginPath(); ctx.arc(px, py, lr, 0, 6.29); ctx.fill();
+  }
+  ctx.fillStyle = 'rgba(230,255,205,.38)';
+  for (let i = 0; i < 5; i++) {
+    const px = x - r * 0.45 + hash(seed + i, 37) * r * 0.7;
+    const py = y - r * 0.42 + hash(seed, 41 + i) * r * 0.3;
+    ctx.beginPath(); ctx.ellipse(px, py, r * 0.16, r * 0.09, -0.5, 0, 6.29); ctx.fill();
+  }
+  if (flowerCol) for (let i = 0; i < 7; i++)
+    drawFlower(ctx, x - r * 0.8 + hash(seed + i, 43) * r * 1.6,
+      y - r * 0.45 + hash(seed, 47 + i) * r * 0.75, 2.7, flowerCol);
+}
 // One texture cluster: a few short strokes that read as a single tuft.
 // Texture is clusters with quiet ground between, never scattered dots.
 function bladeCluster(ctx, x, y, s, seed) {
+  // A volumetric tuft, not a flat scribble: a shaded root mound, back
+  // blades in deep green, mid blades, then sunlit tips catching the
+  // upper-left light — three depth layers inside one cluster.
+  // Broken root shading: three short strokes, never a closed ellipse —
+  // solid oval patches read as stickers pasted on the meadow.
+  ctx.strokeStyle = 'rgba(56,105,58,.30)'; ctx.lineWidth = 2.2 * s; ctx.lineCap = 'round';
+  for (let i = 0; i < 3; i++) {
+    ctx.beginPath();
+    ctx.moveTo(x - 7 * s + i * 5 * s, y + 1.5);
+    ctx.quadraticCurveTo(x - 3 * s + i * 5 * s, y - 1, x + 1 * s + i * 5 * s, y + 1.2);
+    ctx.stroke();
+  }
   ctx.lineCap = 'round';
-  for (let i = 0; i < 4; i++) {
-    const bx = x + (hash(seed, i) - 0.5) * 11 * s;
-    const bh = (5 + hash(i, seed) * 5) * s;
-    ctx.strokeStyle = i % 2 ? 'rgba(70,130,74,.55)' : 'rgba(52,110,62,.5)';
-    ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.moveTo(bx, y);
-    ctx.quadraticCurveTo(bx + 1.5 * s, y - bh * 0.6, bx + (hash(seed + i, 3) - 0.3) * 5 * s, y - bh);
-    ctx.stroke();
-    ctx.strokeStyle = 'rgba(196,234,166,.65)'; ctx.lineWidth = 1.6;
-    ctx.beginPath(); ctx.moveTo(bx + 2.4 * s, y);
-    ctx.quadraticCurveTo(bx + 3.4 * s, y - bh * 0.5, bx + 4.6 * s, y - bh * 0.82);
-    ctx.stroke();
+  const layers = [
+    ['rgba(46,98,54,.75)', 2.3, 0.82], ['rgba(74,140,72,.8)', 2, 1],
+    ['rgba(150,205,118,.85)', 1.6, 0.92],
+  ];
+  layers.forEach(([col, lw, hf], li) => {
+    ctx.strokeStyle = col; ctx.lineWidth = lw;
+    for (let i = 0; i < 7; i++) {
+      const bx = x + (hash(seed + li * 7, i) - 0.5) * 15 * s;
+      const bh = (6 + hash(i, seed + li) * 6.5) * s * hf;
+      const lean = (hash(seed + i, li + 3) - 0.42) * 6 * s;
+      ctx.beginPath(); ctx.moveTo(bx, y);
+      ctx.quadraticCurveTo(bx + lean * 0.4, y - bh * 0.62, bx + lean, y - bh);
+      ctx.stroke();
+    }
+  });
+  // occasional seed head / clover leaf for fine detail at zoom
+  if (hash(seed, 99) > 0.62) {
+    ctx.strokeStyle = 'rgba(190,220,140,.9)'; ctx.lineWidth = 1.4;
+    ctx.beginPath(); ctx.moveTo(x + 3 * s, y);
+    ctx.quadraticCurveTo(x + 4.5 * s, y - 9 * s, x + 6 * s, y - 13 * s); ctx.stroke();
+    ctx.fillStyle = '#e8d98a';
+    ctx.beginPath(); ctx.ellipse(x + 6 * s, y - 14 * s, 2.2 * s, 3.4 * s, 0.35, 0, 6.29); ctx.fill();
   }
 }
 // Darken/lighten a #rrggbb colour by a factor, for roof/wall shading.
@@ -335,6 +539,7 @@ function matClass(t) {
   if (t === T.PLAZA) return 4;
   if (t === T.BRIDGE) return 5;
   if (t === T.SALT) return 6;
+  if (t === T.MUD) return 8;
   return 7;   // road / stone road
 }
 function sameGroup(G, x, y, nx, ny) {
@@ -371,6 +576,7 @@ function tileBaseColor(G, x, y) {
   if (t === T.SOIL) return PAL.soil;
   if (t === T.PLAZA) return PAL.plaza;
   if (t === T.SALT) return PAL.sand;
+  if (t === T.MUD) return '#8a6a4a';
   return PAL.road;
 }
 
@@ -405,10 +611,11 @@ function drawTile(ctx, G, x, y, lod) {
     const drift = vnoise(x / 6, y / 6);
     ctx.fillStyle = drift > 0.62 ? PAL.waterDeep : PAL.waterMid;
     ctx.fillRect(px - 1, py - 1, TILE + 2, TILE + 2);
-    ctx.globalAlpha = 0.35;
-    ctx.fillStyle = drift > 0.62 ? PAL.waterMid : PAL.waterDeep;
-    blob(ctx, cx + (s - 0.5) * 22, cy + (hash(y, x) - 0.5) * 18, 30, 16, 0.18, s); ctx.fill();
-    ctx.globalAlpha = 1;
+    // Broken current strokes instead of a tone ellipse (sticker edge).
+    for (let i = 0; i < 4; i++)
+      brushStroke(ctx, px + 8 + hash(x * 3 + i, y) * 24, py + 8 + hash(x, y * 3 + i) * 24,
+        20 + hash(i, x + y) * 14, 3.4,
+        drift > 0.62 ? 'rgba(120,220,240,.30)' : 'rgba(24,130,175,.28)', x * 7 + y * 13 + i);
     if (lod && s > 0.965) { // a rare lily pad with a pink bud
       ctx.fillStyle = '#5da873'; ctx.beginPath(); ctx.ellipse(cx, cy, 10, 6.5, 0.4, 0, 6.29); ctx.fill();
       drawFlower(ctx, cx + 4, cy - 4, 3.2, '#f7c3d9');
@@ -423,31 +630,106 @@ function drawTile(ctx, G, x, y, lod) {
     const drift = vnoise(x / 5.5, y / 5.5) + level * 0.09;
     ctx.fillStyle = PAL.grassMid;
     ctx.fillRect(px - 1, py - 1, TILE + 2, TILE + 2);
-    // Dark/light drifts as large soft overlaps whose strength follows the
-    // continuous noise, so region boundaries melt with no tile steps.
-    if (drift < 0.44 || drift > 0.60) {
-      ctx.globalAlpha = Math.min(0.52, Math.abs(drift - 0.52) * 1.9);
-      ctx.fillStyle = drift < 0.52 ? PAL.grassDark : PAL.grassLight;
-      blob(ctx, cx, cy, 47, 32, 0.22, s); ctx.fill();
-      ctx.globalAlpha = 1;
+    // Dark/light drifts built from broken diagonal brush strokes whose
+    // count follows the continuous noise — tone regions melt into each
+    // other with no closed ellipse edge (round-1 sticker patches).
+    if (drift < 0.46 || drift > 0.58) {
+      const strength = Math.min(1, Math.abs(drift - 0.52) * 3.2);
+      const n = Math.round(6 + strength * 12);
+      const col = drift < 0.52 ? 'rgba(58,125,62,' : 'rgba(176,226,120,';
+      for (let i = 0; i < n; i++)
+        brushStroke(ctx, px + 2 + hash(x * 11 + i, y * 5) * 36,
+          py + 4 + hash(x * 5, y * 11 + i) * 32,
+          15 + hash(i, x - y) * 17, 3.6 + hash(i, y) * 2.2,
+          col + (0.10 + strength * 0.16) + ')', x * 17 + y * 19 + i);
     }
     if (lod) {
       // Busy tiles (about 1 in 4, plus flower-meadow tiles) carry a few
       // blade clusters and one colour of flower; quiet tiles carry at
       // most one cluster. The rest is calm ground for actors to read on.
-      const busy = tile === T.FLOWER || s > 0.74;
-      const clusters = busy ? 3 : (s > 0.45 ? 1 : 0);
+      const busy = tile === T.FLOWER || s > 0.46;
+      const clusters = busy ? 8 : (s > 0.3 ? 5 : 3);
+      // Fine broken brushwork under the blades: many short thin diagonal
+      // strokes in warm/cool pairs, like gouache built up in passes —
+      // texture density comes from stroke count, never filled patches.
+      for (let i = 0; i < 15; i++) {
+        const bx = px + 4 + hash(x * 11 + i, y * 3) * 32, by = py + 7 + hash(x * 3, y * 11 + i) * 27;
+        brushStroke(ctx, bx, by + 2, 13 + hash(i, x) * 9, 3.0, 'rgba(66,118,70,.26)', x * 23 + y + i);
+        brushStroke(ctx, bx, by, 12 + hash(i, y) * 9, 1.9,
+          i % 2 ? 'rgba(214,242,178,.30)' : 'rgba(128,192,108,.30)', x + y * 23 + i);
+      }
+      // clover patches: tiny three-leaf rounds with a lit top leaf
+      if (s > 0.3) for (let i = 0; i < 3; i++) {
+        const qx = px + 7 + hash(x * 13 + i, y * 5) * 27, qy = py + 10 + hash(x * 5, y * 13 + i) * 22;
+        for (let k = 0; k < 3; k++) {
+          ctx.fillStyle = k === 0 ? 'rgba(140,210,125,.8)' : 'rgba(92,165,90,.75)';
+          ctx.beginPath();
+          ctx.arc(qx + Math.cos(k * 2.1 + s * 6) * 2.6, qy + Math.sin(k * 2.1 + s * 6) * 1.8, 2.7, 0, 6.29);
+          ctx.fill();
+        }
+      }
       for (let i = 0; i < clusters; i++)
         bladeCluster(ctx, px + 8 + hash(x * 7 + i, y) * 25,
-          py + 14 + hash(x, y * 7 + i) * 22, busy ? 1 : 0.85, x * 31 + y * 17 + i);
-      if (busy && hash(x + 40, y) > 0.35) {
+          py + 14 + hash(x, y * 7 + i) * 22, busy ? 1.3 : 1.05, x * 31 + y * 17 + i);
+      if (busy && hash(x + 40, y) > 0.18) {
         const cols = ['#f49ac1', '#ffffff', '#ffd76a', '#c9a7eb', '#ff9d76'];
         const col = cols[Math.floor(hash(x, y + 40) * 5) % 5];
         const fx = px + 11 + hash(x + 9, y) * 19, fy = py + 12 + hash(x, y + 9) * 18;
-        const n = tile === T.FLOWER ? 5 : 3;
+        const n = tile === T.FLOWER ? 10 : 7;
         for (let i = 0; i < n; i++)
           drawFlower(ctx, fx + (hash(x + i * 7, y) - 0.5) * 20,
-            fy + (hash(x, y + i * 7) - 0.5) * 15, 2.7, col);
+            fy + (hash(x, y + i * 7) - 0.5) * 18, 3.15, col);
+      }
+      // Fresh texture pass: golden seed heads nodding over the blades,
+      // dew sparkles in the hollows and a drift of fallen petals — the
+      // hand-painted density the concept meadow has, tile by tile.
+      if (s > 0.55) for (let i = 0; i < 3; i++) {
+        const gx = px + 7 + hash(x * 17 + i, y * 9) * 27;
+        const gy = py + 20 + hash(x * 9, y * 17 + i) * 14;
+        ctx.strokeStyle = 'rgba(122,160,84,.85)'; ctx.lineWidth = 1.4;
+        ctx.beginPath(); ctx.moveTo(gx, gy);
+        ctx.quadraticCurveTo(gx + 1.5, gy - 6, gx + 3.5, gy - 10); ctx.stroke();
+        ctx.fillStyle = 'rgba(238,205,120,.95)';
+        for (let k = 0; k < 4; k++) {
+          ctx.beginPath();
+          ctx.ellipse(gx + 3.5 + (k % 2 ? 1.6 : -1.2), gy - 10 + k * 2.1,
+            1.7, 2.4, 0.5, 0, 6.29); ctx.fill();
+        }
+      }
+      if (s > 0.42) for (let i = 0; i < 4; i++) {
+        const dx = px + 5 + hash(x * 19 + i, y * 7) * 30;
+        const dy = py + 7 + hash(x * 7, y * 19 + i) * 27;
+        ctx.fillStyle = 'rgba(255,255,255,.75)';
+        ctx.beginPath(); ctx.arc(dx, dy, 1.15, 0, 6.29); ctx.fill();
+        ctx.fillStyle = 'rgba(190,230,255,.5)';
+        ctx.beginPath(); ctx.arc(dx + 0.8, dy + 0.8, 0.8, 0, 6.29); ctx.fill();
+      }
+      if (tile === T.FLOWER || s > 0.86) for (let i = 0; i < 5; i++) {
+        const qx = px + 6 + hash(x * 23 + i, y * 11) * 28;
+        const qy = py + 8 + hash(x * 11, y * 23 + i) * 25;
+        ctx.fillStyle = i % 2 ? 'rgba(249,197,216,.8)' : 'rgba(255,240,246,.85)';
+        ctx.beginPath();
+        ctx.ellipse(qx, qy, 2.6, 1.5, hash(x + i, y) * 3, 0, 6.29); ctx.fill();
+      }
+      // Micro texture: fine individual blade tips and sun flecks over
+      // the whole tile, so close zoom reads as painted grass fibre
+      // rather than flat colour with a few clusters on top.
+      ctx.lineCap = 'round';
+      for (let i = 0; i < 27; i++) {
+        const gx = px + 3 + hash(x * 29 + i, y * 13) * 34;
+        const gy = py + 6 + hash(x * 13, y * 29 + i) * 30;
+        const lean = (hash(x + i, y + 31) - 0.5) * 3.4;
+        ctx.strokeStyle = i % 3 ? 'rgba(84,150,84,.5)' : 'rgba(196,232,158,.55)';
+        ctx.lineWidth = 1.15;
+        ctx.beginPath(); ctx.moveTo(gx, gy);
+        ctx.quadraticCurveTo(gx + lean * 0.4, gy - 3.2, gx + lean, gy - 5.6);
+        ctx.stroke();
+      }
+      for (let i = 0; i < 5; i++) {
+        const gx = px + 4 + hash(x * 37 + i, y * 7) * 32;
+        const gy = py + 5 + hash(x * 7, y * 37 + i) * 30;
+        ctx.fillStyle = 'rgba(255,252,205,.34)';
+        ctx.beginPath(); ctx.ellipse(gx, gy, 2.2, 1.1, hash(i, x + y) * 3, 0, 6.29); ctx.fill();
       }
     }
     return;
@@ -473,21 +755,28 @@ function drawTile(ctx, G, x, y, lod) {
     // Rich tilled earth filling the tile (no crate-like inset border); the
     // raised-bed lip only shows where the field meets grass.
     const wet = tile === T.SOIL_WET;
-    ctx.fillStyle = wet ? '#7a4e2c' : '#9c6b3f';
+    ctx.fillStyle = wet ? '#855631' : '#aa7647';
     ctx.fillRect(px - 1, py - 1, TILE + 2, TILE + 2);
-    ctx.globalAlpha = 0.5;
-    ctx.fillStyle = wet ? '#8a5a38' : '#ab7a4a';
-    blob(ctx, cx + (s - 0.5) * 16, cy, 27, 17, 0.2, s); ctx.fill();
-    ctx.globalAlpha = 1;
-    // soft furrow ridges: dark trough, lit crest, slightly wavy
-    for (let i = 0; i < 3; i++) {
-      const fy = py + 8 + i * 12;
-      ctx.strokeStyle = wet ? 'rgba(56,34,16,.55)' : 'rgba(110,70,38,.5)'; ctx.lineWidth = 5.5; ctx.lineCap = 'round';
-      ctx.beginPath(); ctx.moveTo(px + 2, fy);
-      ctx.quadraticCurveTo(cx, fy + (hash(x + i, y) - 0.5) * 4, px + TILE - 2, fy); ctx.stroke();
-      ctx.strokeStyle = wet ? 'rgba(200,150,100,.45)' : 'rgba(226,184,128,.5)'; ctx.lineWidth = 2.2;
-      ctx.beginPath(); ctx.moveTo(px + 2, fy - 3.4);
-      ctx.quadraticCurveTo(cx, fy - 3.4 + (hash(x + i, y) - 0.5) * 4, px + TILE - 2, fy - 3.4); ctx.stroke();
+    // Warm broken brushwork in the earth, no tone ellipse.
+    for (let i = 0; i < 7; i++)
+      brushStroke(ctx, px + 5 + hash(x * 7 + i, y) * 30, py + 6 + hash(x, y * 7 + i) * 28,
+        16 + hash(i, x + y) * 12, 3.6,
+        i % 2 ? 'rgba(214,164,108,.28)' : 'rgba(110,70,38,.26)', x * 13 + y * 7 + i);
+    // Strongly diagonal furrows, continuous across tiles: ridges are
+    // level sets of 0.6X+0.8Y with 8px spacing (phase advances 24px per
+    // tile in X and 32px in Y, both multiples of 8), running at -37
+    // degrees like the concept's tilted rows. Each ridge is a shaded
+    // trough + sunlit crest pair so the bed reads sculpted, not striped.
+    ctx.lineCap = 'round';
+    for (let k = -5; k <= 5; k++) {
+      const d = k * 8, gx2 = cx + 0.6 * d, gy2 = cy + 0.8 * d;
+      const seg = (off, style, lw) => {
+        ctx.strokeStyle = style; ctx.lineWidth = lw; ctx.beginPath();
+        ctx.moveTo(gx2 - 33 + 0.6 * off, gy2 + 25 + 0.8 * off);
+        ctx.lineTo(gx2 + 33 + 0.6 * off, gy2 - 25 + 0.8 * off); ctx.stroke();
+      };
+      seg(2.4, wet ? 'rgba(52,30,12,.42)' : 'rgba(104,62,30,.34)', 4.2);
+      seg(-1.8, wet ? 'rgba(226,178,118,.44)' : 'rgba(248,208,150,.44)', 2.4);
     }
     if (lod && s > 0.4) {
       // a small cluster of crumbs and straw in one furrow, not a sprinkle
@@ -501,13 +790,33 @@ function drawTile(ctx, G, x, y, lod) {
       ctx.strokeStyle = 'rgba(232,200,120,.6)'; ctx.lineWidth = 1.6; ctx.lineCap = 'round';
       ctx.beginPath(); ctx.moveTo(gx - 4, gy + 5); ctx.lineTo(gx + 3, gy + 7.4); ctx.stroke();
     }
-    // wooden bed edging only on the field boundary
-    ctx.fillStyle = '#a87f4e';
+    // No wooden frame: the bed edge is a low sculpted soil lip (scalloped
+    // earth stamps, lit crest) with grass tufts and the odd stone
+    // creeping over it — a field in the meadow, not a brown crate.
     const isSoil = tt => tt === T.SOIL || tt === T.SOIL_WET;
-    if (!isSoil(tileAtXY(G, x, y + 1))) ctx.fillRect(px - 1, py + TILE - 4, TILE + 2, 5);
-    if (!isSoil(tileAtXY(G, x, y - 1))) ctx.fillRect(px - 1, py - 1, TILE + 2, 5);
-    if (!isSoil(tileAtXY(G, x - 1, y))) ctx.fillRect(px - 1, py - 1, 5, TILE + 2);
-    if (!isSoil(tileAtXY(G, x + 1, y))) ctx.fillRect(px + TILE - 4, py - 1, 5, TILE + 2);
+    const lip = (lx, ly, horiz) => {
+      ctx.fillStyle = wet ? '#6f4526' : '#8a5f36';
+      ctx.beginPath(); ctx.ellipse(lx, ly, horiz ? 8.5 : 4.6, horiz ? 4.6 : 8.5, 0, 0, 6.29); ctx.fill();
+      ctx.fillStyle = 'rgba(248,208,150,.55)';
+      ctx.beginPath(); ctx.ellipse(lx - 2, ly - 2, horiz ? 5 : 2.6, horiz ? 2.4 : 5, 0, 0, 6.29); ctx.fill();
+    };
+    for (let i = 0; i < 5; i++) {
+      const o = 4 + i * 8.4 + hash(x + i, y) * 3;
+      if (!isSoil(tileAtXY(G, x, y + 1))) lip(px + o, py + TILE - 2.5, true);
+      if (!isSoil(tileAtXY(G, x, y - 1))) lip(px + o, py + 2.5, true);
+      if (!isSoil(tileAtXY(G, x - 1, y))) lip(px + 2.5, py + o, false);
+      if (!isSoil(tileAtXY(G, x + 1, y))) lip(px + TILE - 2.5, py + o, false);
+    }
+    // grass creeping over the lip + occasional edge stone / flower
+    for (let i = 0; i < 3; i++) {
+      const o = 7 + i * 13 + hash(x * 3 + i, y) * 6;
+      if (!isSoil(tileAtXY(G, x, y + 1))) bladeCluster(ctx, px + o, py + TILE + 2, 0.75, x * 31 + i);
+      if (!isSoil(tileAtXY(G, x, y - 1))) bladeCluster(ctx, px + o, py + 3, 0.7, x * 37 + i);
+      if (!isSoil(tileAtXY(G, x - 1, y))) bladeCluster(ctx, px + 2, py + o, 0.7, y * 31 + i);
+      if (!isSoil(tileAtXY(G, x + 1, y))) bladeCluster(ctx, px + TILE - 2, py + o, 0.75, y * 37 + i);
+    }
+    if (s > 0.72 && !isSoil(tileAtXY(G, x, y + 1)))
+      drawFlower(ctx, px + 8 + s * 22, py + TILE + 1, 2.9, '#ffd76a');
     return;
   }
   if (tile === T.ROAD || tile === T.PLAZA || tile === T.STONE_ROAD) {
@@ -516,17 +825,17 @@ function drawTile(ctx, G, x, y, lod) {
     // in over the boundary so it reads trodden, not taped on.
     ctx.fillStyle = tile === T.PLAZA ? PAL.plaza : PAL.road;
     ctx.fillRect(px - 1, py - 1, TILE + 2, TILE + 2);
-    ctx.globalAlpha = 0.3;
-    ctx.fillStyle = PAL.roadDark;
-    blob(ctx, cx + (s - 0.5) * 20, cy + (hash(y, x) - 0.5) * 18, 28, 20, 0.15, s); ctx.fill();
-    ctx.globalAlpha = 1;
+    for (let i = 0; i < 6; i++)
+      brushStroke(ctx, px + 6 + hash(x * 5 + i, y) * 28, py + 7 + hash(x, y * 5 + i) * 26,
+        15 + hash(i, x) * 12, 3.4,
+        i % 2 ? 'rgba(255,244,205,.30)' : 'rgba(190,155,100,.28)', x * 19 + y * 3 + i);
     // cobbles in one or two clusters (lit upper-left, shaded lower-right)
-    const clusters = tile === T.PLAZA ? 2 : (s > 0.35 ? 1 : 0);
+    const clusters = tile === T.PLAZA ? 3 : (s > 0.2 ? 2 : 1);
     for (let c = 0; c < clusters; c++) {
       const gx = px + 10 + hash(x * 3 + c, y) * 20, gy = py + 10 + hash(x, y * 3 + c) * 20;
       for (let i = 0; i < 3; i++) {
         const sx = gx + (hash(x + i, y + c) - 0.5) * 15, sy = gy + (hash(x + c, y + i) - 0.5) * 11;
-        const sr = 4.5 + hash(x + i, y + i) * 3.4;
+        const sr = 6 + hash(x + i, y + i) * 4.6;
         ctx.fillStyle = ['#d8c9a8', '#cfc0a0', '#e2d4b4'][i % 3];
         ctx.beginPath(); ctx.ellipse(sx, sy, sr, sr * 0.72, hash(i, x) * 0.8, 0, 6.29); ctx.fill();
         ctx.fillStyle = 'rgba(255,252,240,.5)';
@@ -566,13 +875,28 @@ function drawTile(ctx, G, x, y, lod) {
       ctx.strokeStyle = 'rgba(110,75,40,.55)'; ctx.lineWidth = 1.6;
       ctx.beginPath(); ctx.moveTo(px, py + 11 + i * 9 - lift); ctx.lineTo(px + TILE, py + 11 + i * 9 - lift); ctx.stroke();
     }
-    // side rails with posts
-    ctx.strokeStyle = '#966f3e'; ctx.lineWidth = 4; ctx.lineCap = 'round';
-    ctx.beginPath(); ctx.moveTo(px - 1, py + 4); ctx.lineTo(px + TILE + 1, py + 4); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(px - 1, py + TILE - 3); ctx.lineTo(px + TILE + 1, py + TILE - 3); ctx.stroke();
+    // arched side skirt + reflection so the bridge lifts off the water
+    ctx.fillStyle = 'rgba(125,90,48,.85)';
+    ctx.beginPath(); ctx.moveTo(px - 1, py + TILE - 2);
+    ctx.quadraticCurveTo(cx, py + TILE + 9, px + TILE + 1, py + TILE - 2);
+    ctx.lineTo(px + TILE + 1, py + TILE + 5);
+    ctx.quadraticCurveTo(cx, py + TILE + 15, px - 1, py + TILE + 5);
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,.55)'; ctx.lineWidth = 2.2;
+    ctx.beginPath(); ctx.moveTo(px + 4, py + TILE + 12);
+    ctx.quadraticCurveTo(cx, py + TILE + 17, px + TILE - 4, py + TILE + 12); ctx.stroke();
+    // side rails with posts and ball caps, standing proud of the deck
+    ctx.strokeStyle = '#8a6238'; ctx.lineWidth = 4.6; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(px - 1, py - 2); ctx.lineTo(px + TILE + 1, py - 2); ctx.stroke();
+    ctx.strokeStyle = '#966f3e';
+    ctx.beginPath(); ctx.moveTo(px - 1, py + TILE - 6); ctx.lineTo(px + TILE + 1, py + TILE - 6); ctx.stroke();
     ctx.fillStyle = '#7d5a30';
-    [px + 3, px + TILE - 3].forEach(rx => { rr(ctx, rx - 3, py - 3, 6, 12, 3); ctx.fill();
-      rr(ctx, rx - 3, py + TILE - 9, 6, 12, 3); ctx.fill(); });
+    [px + 3, px + TILE - 3].forEach(rx => { rr(ctx, rx - 3, py - 9, 6, 14, 3); ctx.fill();
+      rr(ctx, rx - 3, py + TILE - 13, 6, 14, 3); ctx.fill();
+      ctx.fillStyle = '#c49a68';
+      ctx.beginPath(); ctx.arc(rx, py - 10, 4, 0, 6.29); ctx.fill();
+      ctx.beginPath(); ctx.arc(rx, py + TILE - 14, 4, 0, 6.29); ctx.fill();
+      ctx.fillStyle = '#7d5a30'; });
     return;
   }
   if (tile === T.SALT) {
@@ -585,6 +909,40 @@ function drawTile(ctx, G, x, y, lod) {
     if (lod) { ctx.fillStyle = 'rgba(255,255,255,.95)';
       ctx.font = '11px serif'; ctx.textAlign = 'center';
       ctx.fillText('✨', px + 9 + s * 22, py + 13); }
+    return;
+  }
+  if (tile === T.MUD) {
+    // Muddy lowland: sunken wet earth, darker in the middle, sky puddles
+    // with a lit rim, reed tufts at the edges. The dark inner shadow at
+    // the north edge sells the dip below the surrounding meadow.
+    ctx.fillStyle = '#8a6a4a'; ctx.fillRect(px - 1, py - 1, TILE + 2, TILE + 2);
+    for (let i = 0; i < 7; i++)
+      brushStroke(ctx, px + 6 + hash(x * 9 + i, y) * 28, py + 8 + hash(x, y * 9 + i) * 25,
+        16 + hash(i, y) * 12, 3.8,
+        i % 2 ? 'rgba(150,115,75,.35)' : 'rgba(95,68,42,.38)', x * 29 + y + i);
+    // sunken rim only where mud meets higher ground, never between mud
+    // tiles themselves (that drew a tiled grid over banks and hollows)
+    if (tileAtXY(G, x, y - 1) !== T.MUD && tileAtXY(G, x, y - 1) !== T.WATER) {
+      ctx.fillStyle = 'rgba(60,44,26,.30)'; ctx.fillRect(px - 1, py - 1, TILE + 2, 7);
+    }
+    if (tileAtXY(G, x, y + 1) !== T.MUD && tileAtXY(G, x, y + 1) !== T.WATER) {
+      ctx.fillStyle = 'rgba(255,246,220,.26)'; ctx.fillRect(px - 1, py + TILE - 5, TILE + 2, 5);
+    }
+    if (lod) {
+      // puddle: sky reflection with white glint
+      const qx = px + 12 + s * 16, qy = py + 15 + hash(y, x) * 13;
+      ctx.fillStyle = '#9fd4ea';
+      ctx.beginPath(); ctx.ellipse(qx, qy, 11 + s * 5, 5.5, 0.15, 0, 6.29); ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,.8)';
+      ctx.beginPath(); ctx.ellipse(qx - 4, qy - 1.6, 5, 1.8, 0.15, 0, 6.29); ctx.fill();
+      // footprints / churned mud arcs
+      ctx.strokeStyle = 'rgba(70,50,30,.5)'; ctx.lineWidth = 2.4; ctx.lineCap = 'round';
+      for (let i = 0; i < 3; i++) { ctx.beginPath();
+        ctx.arc(px + 8 + hash(x + i, y) * 24, py + 10 + hash(x, y + i) * 22, 4.5, 0.4, 2.6); ctx.stroke(); }
+      if (s > 0.45) grassTuft(ctx, px + 7 + s * 24, py + TILE - 4, 0.95, t, 'rgba(90,140,80,.9)');
+      if (s > 0.8) { ctx.font = '13px serif'; ctx.textAlign = 'center';
+        ctx.fillText('🐸', cx + 9, cy - 4); }
+    }
     return;
   }
   ctx.fillStyle = '#9ed98a'; ctx.fillRect(px - 1, py - 1, TILE + 2, TILE + 2);
@@ -826,6 +1184,211 @@ function buildGroundCache(G) {
       }
     }
   }
+  // Petal River as one painted ribbon, not two columns of square water
+  // tiles (四哥: 不做像素风). Overlapping soft ellipses along a smooth
+  // meander centreline build the layers back-to-front: damp bank, pale
+  // shore, shallow rim, main water, deep heart — every edge scalloped
+  // and irregular, width breathing with the bends. Bridge tiles are
+  // repainted on top so decks sit naturally over the current.
+  const riverPt = ty => [(25 + Math.sin((ty - 15) * 0.32) * 1.6) * TILE, ty * TILE + ELEV];
+  const riverLayer = (rBase, style, alpha, wob) => {
+    c.fillStyle = style; c.globalAlpha = alpha;
+    for (let ty = 14.6; ty <= 50.4; ty += 0.32) {
+      const [x, y] = riverPt(ty);
+      const r = rBase * (1 + Math.sin(ty * 1.7 + wob) * 0.10 + (hash(Math.round(ty * 3), wob * 10) - 0.5) * 0.14);
+      c.beginPath(); c.ellipse(x, y, r, r * 0.82, 0.12, 0, 6.29); c.fill();
+    }
+    c.globalAlpha = 1;
+  };
+  riverLayer(78, '#7d9a5e', 0.50, 1);        // damp grassy bank shadow
+  riverLayer(70, '#ecd49c', 0.95, 2);         // pale wet shore
+  riverLayer(62, '#b8f0f2', 0.95, 3);         // bright shallow rim
+  riverLayer(53, '#35bcd9', 1, 4);            // main water
+  riverLayer(38, '#1f9ec4', 0.92, 5);         // deep heart of the channel
+  riverLayer(22, '#177fa8', 0.55, 7);         // darkest thread of current
+  riverLayer(15, '#a8e4f6', 0.5, 6);          // sky sheen down the middle
+  // Flow streaks, dense foam scallops hugging both banks, stones and
+  // lily pads in the shallows, reed + cattail clusters rooting at the
+  // waterline — the bank is a busy layered edge, never a flat ribbon.
+  c.lineCap = 'round';
+  for (let ty = 15.2; ty <= 50; ty += 0.42) {
+    const [x, y] = riverPt(ty);
+    const s = hash(Math.round(ty * 7), 31);
+    c.strokeStyle = `rgba(255,255,255,${0.35 + s * 0.4})`; c.lineWidth = 2.6;
+    c.beginPath(); c.arc(x + (s - 0.5) * 44, y, 9 + s * 8, 3.4, 5.6); c.stroke();
+    c.strokeStyle = 'rgba(210,246,252,.5)'; c.lineWidth = 2;
+    c.beginPath(); c.arc(x + (0.5 - s) * 52, y + 9, 7 + s * 6, 3.5, 5.7); c.stroke();
+    for (const side of [-1, 1]) {
+      if (hash(Math.round(ty * 5), side * 7) < 0.14) continue;
+      const fx = x + side * (52 + Math.sin(ty * 1.7) * 6), fy = y + (s - 0.5) * 16;
+      c.strokeStyle = 'rgba(255,255,255,.9)'; c.lineWidth = 3.2;
+      c.beginPath(); c.arc(fx, fy, 7.5, side > 0 ? 2.2 : -0.6, side > 0 ? 4.4 : 1.6); c.stroke();
+      c.strokeStyle = 'rgba(255,255,255,.55)'; c.lineWidth = 2.2;
+      c.beginPath(); c.arc(fx - side * 7, fy + 8, 5.5, side > 0 ? 2.4 : -0.4, side > 0 ? 4.2 : 1.4); c.stroke();
+      // wet bank pebbles just above the foam line
+      if (hash(Math.round(ty * 9), side * 3) > 0.45) {
+        const bx = x + side * (63 + hash(Math.round(ty * 3), side) * 8);
+        c.fillStyle = '#c9b896';
+        c.beginPath(); c.ellipse(bx, fy + 4, 5.5, 3.4, 0.3, 0, 6.29); c.fill();
+        c.fillStyle = 'rgba(255,250,235,.7)';
+        c.beginPath(); c.ellipse(bx - 1.8, fy + 2.8, 2.8, 1.6, 0.3, 0, 6.29); c.fill();
+      }
+    }
+    if (s > 0.74) {  // a smooth stepping stone with its own foam collar
+      const sx = x + (s - 0.5) * 56;
+      c.fillStyle = '#9aa5a8'; c.beginPath(); c.ellipse(sx, y, 10, 6.5, 0.2, 0, 6.29); c.fill();
+      c.fillStyle = '#c3ced0'; c.beginPath(); c.ellipse(sx - 3, y - 2.4, 5.5, 3, 0.2, 0, 6.29); c.fill();
+      c.strokeStyle = 'rgba(255,255,255,.85)'; c.lineWidth = 2.4;
+      c.beginPath(); c.ellipse(sx, y + 3, 13, 7.5, 0.1, 0.3, 2.8); c.stroke();
+    }
+    if (s > 0.55 && s < 0.66) {   // lily pad + bud in the quiet shallows
+      const lx = x + (s < 0.6 ? -40 : 40);
+      c.fillStyle = '#4e9a6a'; c.beginPath(); c.ellipse(lx, y, 11, 7, 0.4, 0, 6.29); c.fill();
+      c.fillStyle = '#67b47e'; c.beginPath(); c.ellipse(lx - 3, y - 2, 7, 4.4, 0.4, 0, 6.29); c.fill();
+      drawFlower(c, lx + 4, y - 4, 3.4, '#f7c3d9');
+    }
+    if (s < 0.42) {   // reed + cattail cluster rooting in the shallows
+      const rx = x + (s < 0.21 ? -58 : 58), ry = y + 9;
+      grassTuft(c, rx, ry, 1.25, 0, 'rgba(74,145,88,.95)');
+      grassTuft(c, rx + (s < 0.21 ? -9 : 9), ry + 3, 1.0, 0, 'rgba(96,168,96,.9)');
+      for (let k = -1; k <= 1; k++) {
+        const cxp = rx + k * 6, ch = 26 + hash(Math.round(ty * 4) + k, 53) * 10;
+        c.strokeStyle = 'rgba(80,140,80,.9)'; c.lineWidth = 2.2;
+        c.beginPath(); c.moveTo(cxp, ry);
+        c.quadraticCurveTo(cxp + k * 2, ry - ch * 0.6, cxp + k * 3.4, ry - ch); c.stroke();
+        c.fillStyle = '#8a5a34';
+        c.beginPath(); c.ellipse(cxp + k * 3.4, ry - ch - 4, 2.6, 6.5, k * 0.12, 0, 6.29); c.fill();
+      }
+    }
+  }
+  // bridges back on top of the painted current
+  for (let y = 0; y < MH; y++) for (let x = 0; x < MW; x++)
+    if (tileAtXY(G, x, y) === T.BRIDGE) drawTile(c, G, x, y, true);
+  // Painterly warmth over the whole island as thousands of short broken
+  // brush strokes (never filled ellipses — those read as stickers), so
+  // no material is one flat code colour.
+  for (let i = 0; i < 1500; i++) {
+    const x = hash(i, 71) * cache.width, y = hash(73, i) * cache.height;
+    brushStroke(c, x, y, 22 + hash(i, 83) * 34, 3.2 + hash(i, 89) * 3,
+      i % 4 ? `rgba(255,237,180,${0.05 + hash(i, 79) * 0.06})`
+            : `rgba(150,220,190,${0.04 + hash(i, 79) * 0.05})`, i * 3 + 71);
+  }
+  // Flower drifts + flowering shrub mounds on open meadow: broad
+  // diagonal drifts of blossom (concept meadows are never empty green),
+  // kept off soil/road/water by checking the tile under each centre.
+  // Ground-level only, so density never hides gameplay.
+  const driftCols = ['#f49ac1', '#ffffff', '#ffd76a', '#c9a7eb', '#ff9d76'];
+  for (let i = 0; i < 330; i++) {
+    const x = hash(i, 131) * cache.width, y = hash(137, i) * cache.height;
+    const tx = Math.floor(x / TILE), ty = Math.floor(y / TILE);
+    if (!isGrass(tileAtXY(G, tx, ty)) || lvl(tx, ty) !== 0) continue;
+    if (vnoise(tx / 7, ty / 7) < 0.34) continue;   // drifts, not confetti
+    const col = driftCols[i % 5];
+    // sunlit grass strokes under the blossom, broken not oval
+    for (let k = 0; k < 4; k++)
+      brushStroke(c, x + (hash(i + k, 139) - 0.5) * 54, y + (hash(149, i + k) - 0.5) * 30,
+        24 + hash(k, i) * 16, 3.6, 'rgba(220,245,175,.20)', i * 7 + k);
+    for (let k = 0; k < 7; k++)
+      drawFlower(c, x + (hash(i + k, 139) - 0.5) * 58,
+        y + (hash(149, i + k) - 0.5) * 30 - (hash(i + k, 139) - 0.5) * 20,
+        2.7 + hash(k, i) * 1.4, col);
+    if (i % 3 === 0) {   // low flowering shrub mound, leaf-puff built
+      c.fillStyle = 'rgba(52,84,40,.28)';
+      c.beginPath(); c.ellipse(x + 7, y + 9, 23, 6.5, 0, 0, 6.29); c.fill();
+      leafPuffs(c, x, y, 23, i * 13 + 151, col);
+    } else if (i % 3 === 1) {   // smaller leafy tuft mound, no flowers
+      leafPuffs(c, x + 10, y + 6, 14, i * 17 + 157, null);
+    }
+  }
+  // Warm sand-and-stone path network (concept's diagonal lanes): the
+  // farmhouse door is the hub — west to the field, north through the
+  // pasture gate toward the barn, south-east to coop/mill, and east
+  // over the footbridge to the market plaza. Painted into the ground
+  // cache only: logical tiles, walking and collision are untouched.
+  // Stamped soft discs with jittered radius + cobbles + edge pebbles +
+  // grass creep give a trodden, hand-laid edge instead of a taped strip;
+  // stamps skip soil and open water (bridge planks already read as path).
+  const pathRoutes = [
+    { w: 43, pts: [[19, 26.3], [17.5, 27.45], [15.85, 28.65], [15.15, 29.7]] },          // door -> field
+    { w: 27, pts: [[15.15, 29.5], [14.2, 30.9], [12.2, 31.5], [10.2, 31.7]] },           // along field south
+    { w: 30, pts: [[19, 26.15], [17.9, 25.85], [16.5, 25.55], [16.1, 23.8], [14.9, 21.9], [13.4, 20.35]] }, // door -> gate -> barn
+    { w: 28, pts: [[19, 26.15], [20.5, 27.6], [21.5, 29.6], [22.3, 31.8], [22.9, 33.7]] }, // door -> coop/mill front
+    { w: 34, pts: [[19, 26.15], [20.9, 26.55], [22.6, 26.7], [24.6, 27.15], [26.6, 27.9], [28.6, 29.1], [30.4, 30.7], [31.9, 32.5]] }, // door -> bridge -> market
+  ];
+  const stampable = (x, y) => {
+    const t = tileAtXY(G, Math.floor(x / TILE), Math.floor(y / TILE));
+    return t !== T.WATER && t !== T.SOIL && t !== T.SOIL_WET && t !== T.BRIDGE;
+  };
+  for (const route of pathRoutes) {
+    // smooth the polyline (quadratic through midpoints), sample densely
+    const P = route.pts.map(([tx, ty]) => [tx * TILE, ty * TILE]);
+    const samples = [];
+    for (let i = 0; i < P.length - 1; i++) {
+      const [x0, y0] = P[i], [x1, y1] = P[i + 1];
+      const steps = Math.max(2, Math.round(Math.hypot(x1 - x0, y1 - y0) / 7));
+      for (let k = 0; k < steps; k++) {
+        const f = k / steps;
+        samples.push([x0 + (x1 - x0) * f, y0 + (y1 - y0) * f,
+          Math.atan2(y1 - y0, x1 - x0)]);
+      }
+    }
+    samples.push([...P[P.length - 1], samples[samples.length - 1][2]]);
+    // passes: soft worn halo, warm sand body, sunlit centre offset NW
+    const passes = [
+      [route.w * 0.72, 'rgba(222,196,140,.38)', 0, 0],
+      [route.w * 0.54, 'rgba(238,215,168,.96)', 0, 0],
+      [route.w * 0.38, 'rgba(247,231,190,.85)', -3, -3],
+    ];
+    for (const [r, style, ox, oy] of passes) {
+      c.fillStyle = style;
+      samples.forEach(([x, y], i) => {
+        if (!stampable(x, y)) return;
+        const rr2 = r * (0.9 + hash(i, route.w) * 0.2);
+        c.beginPath(); c.ellipse(x + ox, y + oy, rr2, rr2 * 0.8, 0, 0, 6.29); c.fill();
+      });
+    }
+    // cobble stones laid in the sand: shaded base, lit top, jittered
+    samples.forEach(([x, y, ang], i) => {
+      if (i % 2 || !stampable(x, y)) return;
+      const nx = Math.cos(ang + Math.PI / 2), ny = Math.sin(ang + Math.PI / 2);
+      for (let k = 0; k < 2; k++) {
+        const off = (hash(i * 3 + k, route.w + 5) - 0.5) * route.w * 0.62;
+        const sx = x + nx * off, sy = y + ny * off;
+        if (!stampable(sx, sy)) continue;
+        const sr = 5 + hash(i + k, 61) * 4.6;
+        c.fillStyle = 'rgba(150,125,90,.45)';
+        c.beginPath(); c.ellipse(sx + 1.5, sy + 2, sr, sr * 0.66, ang, 0, 6.29); c.fill();
+        c.fillStyle = ['#e6d7b4', '#dcc9a2', '#efe0c0', '#d3bf98'][(i + k) % 4];
+        c.beginPath(); c.ellipse(sx, sy, sr, sr * 0.66, ang, 0, 6.29); c.fill();
+        c.fillStyle = 'rgba(255,252,240,.65)';
+        c.beginPath(); c.ellipse(sx - sr * 0.3, sy - sr * 0.3, sr * 0.44, sr * 0.24, ang, 0, 6.29); c.fill();
+      }
+      // edge pebbles + grass creeping over the rim, softening the line
+      for (const side of [-1, 1]) {
+        const ex = x + nx * side * route.w * 0.56, ey = y + ny * side * route.w * 0.56;
+        if (!stampable(ex, ey)) continue;
+        if (hash(i, side * 9 + route.w) > 0.35) {
+          c.fillStyle = '#cfc0a0';
+          c.beginPath(); c.ellipse(ex, ey, 4.2, 2.9, ang, 0, 6.29); c.fill();
+          c.fillStyle = 'rgba(255,252,240,.6)';
+          c.beginPath(); c.ellipse(ex - 1.4, ey - 1.2, 2, 1.2, ang, 0, 6.29); c.fill();
+        }
+        if (i % 3 === 0 && hash(i * 7, side) > 0.4)
+          bladeCluster(c, ex + nx * side * 5, ey + ny * side * 5 + 3, 0.72, i * 11 + side);
+        if (i % 7 === 0 && hash(i, side * 13) > 0.55)
+          drawFlower(c, ex + nx * side * 8, ey + ny * side * 8, 2.7,
+            driftCols[Math.abs(i + side) % 5]);
+      }
+    });
+  }
+  // Door apron: a worn sand fan where every lane meets the farmhouse.
+  for (let i = 0; i < 26; i++) {
+    const a = hash(i, 167) * 6.283, d = hash(173, i) * 30;
+    const x = 19 * TILE + Math.cos(a) * d * 1.25, y = 26.2 * TILE + Math.sin(a) * d * 0.62;
+    if (!stampable(x, y)) continue;
+    c.fillStyle = i % 2 ? 'rgba(240,220,175,.9)' : 'rgba(230,205,155,.9)';
+    c.beginPath(); c.ellipse(x, y, 11 + hash(i, 179) * 7, 7 + hash(i, 181) * 4, a, 0, 6.29); c.fill();
+  }
   G.time = savedTime;
   return cache;
 }
@@ -862,8 +1425,20 @@ export function drawWorld(ctx, G, W, H) {
     ctx.arc(px + 12 + s * 18 + off, py + ELEV + 8 + hash(x, y + 5) * 16, 6.5, 3.5, 5.9); ctx.stroke();
   }
 
+  // Petal River current: foam streaks drifting downstream along the same
+  // smooth centreline the ground cache painted, so water visibly flows.
+  ctx.strokeStyle = 'rgba(255,255,255,.75)'; ctx.lineWidth = 2.6; ctx.lineCap = 'round';
+  for (let i = 0; i < 38; i++) {
+    const ty = 15 + ((i * 0.97 + G.time * 0.55) % 35);
+    if (ty < y0 - 1 || ty > y1 + 1) continue;
+    const x = (25 + Math.sin((ty - 15) * 0.32) * 1.6) * TILE + (hash(i, 41) - 0.5) * 52;
+    const y = ty * TILE + ELEV;
+    ctx.globalAlpha = 0.35 + hash(i, 43) * 0.45;
+    ctx.beginPath(); ctx.arc(x, y, 8 + hash(i, 47) * 7, 3.5, 5.7); ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+
   drawCrops(ctx, G, x0, x1, y0, y1);
-  if (G.waypoint) drawRoute(ctx, G);
 
   // Depth-sorted sprites, culled to the view: objects, buildings, animals,
   // npcs, workers, merchant, player. Tall things sort by their base.
@@ -876,7 +1451,13 @@ export function drawWorld(ctx, G, W, H) {
   // Depth still sorts by logical base y, so walking behind a building or
   // tree hides you and walking in front covers it — no clipping through.
   const lifted = (x, y, fn) => () => {
-    ctx.save(); ctx.translate(0, -elevAt(G, x, y)); fn(); ctx.restore();
+    // Pseudo-perspective: things nearer the camera (lower on screen)
+    // stand a touch larger, far things a touch smaller — the depth cue
+    // the flat orthographic view was missing. Logical pos unchanged.
+    const ds = Math.max(0.92, Math.min(1.09, 1 + (y - cam.y) / 2400));
+    const ey = y - elevAt(G, x, y);
+    ctx.save(); ctx.translate(x, ey); ctx.scale(ds, ds); ctx.translate(-x, -y);
+    fn(); ctx.restore();
   };
   for (const o of G.world.objects) if (inView(o.x, o.y))
     sprites.push({ y: o.y, draw: lifted(o.x, o.y, () => drawObject(ctx, G, o)) });
@@ -887,9 +1468,18 @@ export function drawWorld(ctx, G, W, H) {
   for (const a of G.world.animals) if (!(G.player.riding && a === G.horse) && inView(a.x, a.y))
     sprites.push({ y: a.y, draw: lifted(a.x, a.y, () => drawAnimal(ctx, G, a)) });
   const NPC_SPRITE = { momo: 'mayor', baker: 'baker', fisher: 'fisher', kid: 'kid' };
-  for (const n of G.world.npcs) if (inView(n.x, n.y))
-    sprites.push({ y: n.y, draw: lifted(n.x, n.y, () =>
-      drawPerson(ctx, n.x, n.y, n.color, n.icon, G.time, false, n.name, NPC_SPRITE[n.id], false, 'idle')) });
+  for (const n of G.world.npcs) if (inView(n.x, n.y)) {
+    // Only the NPC the current quest points at wears a marker (glowing !);
+    // everyone else stands clean — no icon, no badge.
+    const hasQuest = G.questTarget
+      && Math.hypot(G.questTarget.x - n.x, G.questTarget.y - n.y) < TILE;
+    sprites.push({ y: n.y, draw: lifted(n.x, n.y, () => {
+      drawPerson(ctx, n.x, n.y, n.color, null, G.time, false,
+        Math.hypot(G.player.x - n.x, G.player.y - n.y) < 155 ? n.name : null,
+        NPC_SPRITE[n.id], false, 'idle');
+      if (hasQuest) drawQuestBadge(ctx, G, n.x, n.y - 104);
+    }) });
+  }
   const ROLE_ICON = { harvest: '🌾', water: '💧', collect: '🧺' };
   for (const w of G.workers) if (inView(w.x, w.y))
     sprites.push({ y: w.y, draw: lifted(w.x, w.y, () => drawPerson(ctx, w.x, w.y, '#5da873',
@@ -904,12 +1494,31 @@ export function drawWorld(ctx, G, W, H) {
   sprites.push({ y: G.player.y, draw: lifted(G.player.x, G.player.y, () => drawPlayer(ctx, G)) });
   sprites.sort((a, b) => a.y - b.y).forEach(s => s.draw());
 
-  if (G.buildGhost) drawGhost(ctx, G);
+  // Lucky Petals: soft glow + bobbing blossom, readable at a glance.
+  for (const pt of G.petals || []) {
+    const bob = Math.sin(G.time * 3 + pt.seed) * 5;
+    const glow = ctx.createRadialGradient(pt.x, pt.y - 12 + bob, 2, pt.x, pt.y - 12 + bob, 30);
+    glow.addColorStop(0, 'rgba(255,190,220,.75)'); glow.addColorStop(1, 'rgba(255,190,220,0)');
+    ctx.fillStyle = glow; ctx.beginPath(); ctx.arc(pt.x, pt.y - 12 + bob, 30, 0, 6.29); ctx.fill();
+    ctx.font = '26px serif'; ctx.textAlign = 'center';
+    ctx.fillText('🌸', pt.x, pt.y - 4 + bob);
+    ctx.strokeStyle = `rgba(255,215,150,${0.5 + Math.sin(G.time * 4 + pt.seed) * 0.3})`;
+    ctx.lineWidth = 2.4; ctx.beginPath();
+    ctx.ellipse(pt.x, pt.y + 8, 17 + Math.sin(G.time * 4 + pt.seed) * 3, 6, 0, 0, 6.29); ctx.stroke();
+  }
+  // Interactable nearby: gentle gold ring under the hero = "E does something".
+  if (G.nearLabel && !G.busy) {
+    ctx.strokeStyle = `rgba(255,205,90,${0.55 + Math.sin(G.time * 5) * 0.3})`;
+    ctx.lineWidth = 3; ctx.beginPath();
+    ctx.ellipse(G.player.x, G.player.y + 8, 24 + Math.sin(G.time * 5) * 3, 8, 0, 0, 6.29); ctx.stroke();
+  }
+  if (G.buildGhost || G.areaTiles) drawGhost(ctx, G);
   if (G.demolishTile) drawDemolishMark(ctx, G);
   drawEffects(ctx, G);
   ctx.restore();
 
   drawAtmosphere(ctx, G, W, H);
+  drawEdgeGuide(ctx, G, W, H);
 }
 
 function drawCrops(ctx, G, x0, x1, y0, y1) {
@@ -923,44 +1532,110 @@ function drawCrops(ctx, G, x0, x1, y0, y1) {
     const px = c.tx * TILE + TILE / 2;
     const py = c.ty * TILE + TILE / 2 - elevAt(G, px, c.ty * TILE + TILE / 2);
     const def = CROPS[c.kind], g = Math.min(1, c.growth), t = G.time;
-    const h = (8 + g * 30 * def.tall) / SQUASH;   // counter the ground squash
+    const h = (11 + g * 54 * def.tall) / SQUASH;   // counter the ground squash
     const sway = Math.sin(t * 2 + px * 0.04) * 2.4 * g;
-    ctx.fillStyle = 'rgba(70,50,30,.20)';
-    ctx.beginPath(); ctx.ellipse(px + 3, py + 13, 17, 5.5, 0, 0, 6.29); ctx.fill();
-    for (let i = -1; i <= 1; i++) {
-      const bx = px + i * 12, by = py + 11 - Math.abs(i) * 2;
-      const topX = bx + i * 3 + sway, topY = by - h;
-      // leafy base
-      ctx.fillStyle = g > 0.85 && c.kind === 'wheat' ? '#d9b84e' : '#4e9a4e';
-      ctx.beginPath(); ctx.ellipse(bx, by - h * 0.32, 8.5, 6 + g * 4, 0, 0, 6.29); ctx.fill();
-      ctx.fillStyle = g > 0.85 && c.kind === 'wheat' ? '#e8c85a' : '#63b45e';
-      ctx.beginPath(); ctx.ellipse(bx - 3, by - h * 0.45, 6.5, 5 + g * 3.5, -0.4, 0, 6.29); ctx.fill();
-      // stalk
-      ctx.strokeStyle = g > 0.85 ? '#c9a83c' : '#3f8a4a'; ctx.lineWidth = 2.8; ctx.lineCap = 'round';
-      ctx.beginPath(); ctx.moveTo(bx, by);
-      ctx.quadraticCurveTo(bx + sway * 0.5, by - h * 0.6, topX, topY); ctx.stroke();
-      if (g > 0.4) {
-        if (c.kind === 'wheat' || c.kind === 'sugarcane') {
-          ctx.fillStyle = def.color;
-          ctx.beginPath(); ctx.ellipse(topX, topY - 4, 4.6, 9 + g * 5, sway * 0.04, 0, 6.29); ctx.fill();
-          ctx.strokeStyle = 'rgba(160,120,40,.7)'; ctx.lineWidth = 1.4;
-          for (let k = 0; k < 3; k++) { ctx.beginPath();
-            ctx.moveTo(topX - 4, topY - 8 + k * 6); ctx.lineTo(topX + 4, topY - 11 + k * 6); ctx.stroke(); }
-        } else if (c.kind === 'pumpkin') {
-          ctx.fillStyle = def.color;
-          ctx.beginPath(); ctx.ellipse(bx + 4, by - 4, 8 + g * 5, 6.5 + g * 4, 0, 0, 6.29); ctx.fill();
-          ctx.strokeStyle = 'rgba(170,90,30,.65)'; ctx.lineWidth = 1.8;
-          ctx.beginPath(); ctx.ellipse(bx + 4, by - 4, (8 + g * 5) * 0.55, 6.5 + g * 4, 0, 0, 6.29); ctx.stroke();
-          ctx.fillStyle = '#4e9a4e'; ctx.fillRect(bx + 2.5, by - 13 - g * 4, 3.4, 6);
-        } else if (c.kind === 'carrot') {
-          ctx.fillStyle = def.color;
-          ctx.beginPath(); ctx.ellipse(bx, by - 3, 5 + g * 3, 4 + g * 2, 0, 0, 6.29); ctx.fill();
-          grassTuft(ctx, bx, by - 6, 0.8 + g * 0.5, t, 'rgba(62,150,70,.9)');
-        } else { // strawberry / cotton: coloured fruit dots on the bush
-          ctx.fillStyle = def.color;
-          for (let k = 0; k < 4; k++) { ctx.beginPath();
-            ctx.arc(bx - 7 + hash(c.tx + i * 3 + k, c.ty) * 14,
-                    by - h * 0.25 - hash(c.tx, c.ty + k) * h * 0.45, 2.6 + g * 2.4, 0, 6.29); ctx.fill(); }
+    // Volumetric plants, never paper cutouts: a soil mound with a lit
+    // crest, two depth rows (back row smaller/darker, front row larger/
+    // warmer), every leaf a shaded form — dark underside, mid body,
+    // sunlit top edge and a centre vein — and fruit as shaded spheres.
+    ctx.fillStyle = 'rgba(70,50,30,.28)';
+    ctx.beginPath(); ctx.ellipse(px + 4, py + 14, 19, 6, 0, 0, 6.29); ctx.fill();
+    ctx.fillStyle = c.wet ? '#6b4526' : '#8a5f36';
+    ctx.beginPath(); ctx.ellipse(px, py + 12, 21, 7.5, 0, 0, 6.29); ctx.fill();
+    ctx.fillStyle = c.wet ? 'rgba(220,180,130,.5)' : 'rgba(240,205,150,.55)';
+    ctx.beginPath(); ctx.ellipse(px - 4, py + 9.5, 12, 3.6, -0.12, 0, 6.29); ctx.fill();
+    const leaf = (lx, ly, len, ang, dark, mid, lit) => {
+      const dx = Math.cos(ang), dy = Math.sin(ang);
+      const tx2 = lx + dx * len, ty2 = ly + dy * len;
+      const nx = -dy, ny = dx, wdt = len * 0.34;
+      ctx.fillStyle = dark;
+      ctx.beginPath(); ctx.moveTo(lx, ly);
+      ctx.quadraticCurveTo(lx + dx * len * 0.5 + nx * wdt, ly + dy * len * 0.5 + ny * wdt + 2, tx2, ty2 + 2);
+      ctx.quadraticCurveTo(lx + dx * len * 0.5 - nx * wdt * 0.7, ly + dy * len * 0.5 - ny * wdt * 0.7 + 2, lx, ly);
+      ctx.fill();
+      ctx.fillStyle = mid;
+      ctx.beginPath(); ctx.moveTo(lx, ly);
+      ctx.quadraticCurveTo(lx + dx * len * 0.5 + nx * wdt * 0.85, ly + dy * len * 0.5 + ny * wdt * 0.85, tx2, ty2);
+      ctx.quadraticCurveTo(lx + dx * len * 0.5 - nx * wdt * 0.55, ly + dy * len * 0.5 - ny * wdt * 0.55, lx, ly);
+      ctx.fill();
+      ctx.strokeStyle = lit; ctx.lineWidth = 1.5; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(lx + dx * 2, ly + dy * 2);
+      ctx.quadraticCurveTo(lx + dx * len * 0.55, ly + dy * len * 0.55 - 1, tx2 - dx * 2, ty2 - dy * 2);
+      ctx.stroke();
+    };
+    const fruitBall = (fx, fy, r, col, hi) => {
+      ctx.fillStyle = 'rgba(60,40,20,.30)';
+      ctx.beginPath(); ctx.ellipse(fx + r * 0.4, fy + r * 0.85, r * 0.95, r * 0.34, 0, 0, 6.29); ctx.fill();
+      ctx.fillStyle = col;
+      ctx.beginPath(); ctx.arc(fx, fy, r, 0, 6.29); ctx.fill();
+      ctx.fillStyle = 'rgba(0,0,0,.16)';
+      ctx.beginPath(); ctx.arc(fx + r * 0.34, fy + r * 0.3, r * 0.78, 0, 6.29); ctx.fill();
+      ctx.fillStyle = col;
+      ctx.beginPath(); ctx.arc(fx - r * 0.18, fy - r * 0.2, r * 0.8, 0, 6.29); ctx.fill();
+      ctx.fillStyle = hi;
+      ctx.beginPath(); ctx.ellipse(fx - r * 0.38, fy - r * 0.44, r * 0.34, r * 0.2, -0.6, 0, 6.29); ctx.fill();
+    };
+    for (const row of [{ dy: -7, s: 0.7, dark: 1 }, { dy: -1, s: 0.9, dark: 1 }, { dy: 6, s: 1.08, dark: 0 }]) {
+      for (let i = -1; i <= 1; i++) {
+        const bx = px + i * 16.5 * row.s + (row.dark ? 7 : 0);
+        const by = py + 11 + row.dy - Math.abs(i) * 2;
+        const hh = h * row.s;
+        const topX = bx + i * 3 + sway * row.s, topY = by - hh;
+        const ripe = g > 0.85 && c.kind === 'wheat';
+        const dk = ripe ? '#8a8a3e' : (row.dark ? '#35703e' : '#3f8a48');
+        const md = ripe ? '#c2bd62' : (row.dark ? '#4e9a52' : '#5cb85e');
+        const lt = ripe ? 'rgba(255,240,180,.9)' : 'rgba(190,240,165,.9)';
+        // shaded leaf rosette around the base, back leaves first
+        for (let k = 0; k < 6; k++) {
+          const ang = -2.85 + k * 0.55 + hash(c.tx + i, c.ty + k) * 0.3;
+          leaf(bx, by - hh * 0.16, (14.5 + g * 13) * row.s, ang, dk, md, lt);
+        }
+        // stalk with a lit edge
+        ctx.strokeStyle = ripe ? '#b8942f' : dk; ctx.lineWidth = 3.4 * row.s; ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(bx, by);
+        ctx.quadraticCurveTo(bx + sway * 0.5, by - hh * 0.6, topX, topY); ctx.stroke();
+        ctx.strokeStyle = lt; ctx.lineWidth = 1.4;
+        ctx.beginPath(); ctx.moveTo(bx - 1.2, by - 2);
+        ctx.quadraticCurveTo(bx - 1.2 + sway * 0.5, by - hh * 0.6, topX - 1.2, topY + 2); ctx.stroke();
+        if (g > 0.35) {
+          if (c.kind === 'wheat' || c.kind === 'sugarcane') {
+            // grain head: overlapping shaded kernels + awns, not one blob
+            for (let k = 0; k < 6; k++) {
+              const ky = topY + 6 - k * (3.4 + g * 1.6), side = k % 2 ? 1 : -1;
+              fruitBall(topX + side * 3, ky, 3.1 + g * 1.9,
+                c.kind === 'wheat' ? (ripe ? '#e8c85a' : '#a8c86a') : '#8fd07c',
+                'rgba(255,252,220,.85)');
+            }
+            ctx.strokeStyle = 'rgba(220,190,110,.75)'; ctx.lineWidth = 1.1;
+            for (let k = -2; k <= 2; k++) { ctx.beginPath();
+              ctx.moveTo(topX, topY - 8 - g * 6);
+              ctx.lineTo(topX + k * 3.4 + sway, topY - 18 - g * 9); ctx.stroke(); }
+          } else if (c.kind === 'pumpkin') {
+            const pr = (9.5 + g * 7) * row.s;
+            fruitBall(bx + 5, by - pr * 0.55, pr, '#e87a2e', 'rgba(255,220,170,.9)');
+            ctx.strokeStyle = 'rgba(160,80,25,.55)'; ctx.lineWidth = 1.8;
+            for (const f of [-0.55, 0, 0.55]) { ctx.beginPath();
+              ctx.ellipse(bx + 5 + f * pr * 0.6, by - pr * 0.55, pr * (0.62 - Math.abs(f) * 0.5), pr * 0.94, 0, 0, 6.29); ctx.stroke(); }
+            ctx.strokeStyle = '#4e8a42'; ctx.lineWidth = 3.4;
+            ctx.beginPath(); ctx.moveTo(bx + 5, by - pr * 1.45);
+            ctx.quadraticCurveTo(bx + 8, by - pr * 1.8, bx + 11, by - pr * 1.7); ctx.stroke();
+          } else if (c.kind === 'carrot') {
+            fruitBall(bx, by - 3, (5.4 + g * 3.6) * row.s, '#f08a3c', 'rgba(255,225,190,.9)');
+            for (let k = 0; k < 4; k++)
+              leaf(bx, by - 6, (8 + g * 7) * row.s, -2.5 + k * 0.55, dk, md, lt);
+          } else { // strawberry / cotton: shaded fruit nestled in leaves
+            for (let k = 0; k < 4; k++) {
+              const fx = bx - 7 + hash(c.tx + i * 3 + k + row.dark * 9, c.ty) * 14;
+              const fy = by - hh * 0.3 - hash(c.tx, c.ty + k + row.dark * 9) * hh * 0.42;
+              fruitBall(fx, fy, 4.6 + g * 4.3, def.color,
+                c.kind === 'cotton' ? 'rgba(255,255,255,.95)' : 'rgba(255,215,225,.9)');
+              if (c.kind === 'strawberry') {
+                ctx.fillStyle = 'rgba(255,240,200,.85)';
+                ctx.beginPath(); ctx.arc(fx - 1, fy + 1, 0.9, 0, 6.29); ctx.fill();
+                ctx.beginPath(); ctx.arc(fx + 1.4, fy + 2.2, 0.9, 0, 6.29); ctx.fill();
+              }
+            }
+          }
         }
       }
     }
@@ -969,24 +1644,78 @@ function drawCrops(ctx, G, x0, x1, y0, y1) {
       ctx.beginPath(); ctx.ellipse(px, py + 13, 18 + Math.sin(t * 4) * 2.5, 7, 0, 0, 6.29); ctx.stroke();
       ctx.font = '18px serif'; ctx.textAlign = 'center';
       ctx.fillText(ITEMS[c.kind].icon, px, py - h - 16 - Math.abs(Math.sin(t * 3.4)) * 6);
-    } else if (!c.wet) {
+    } else if (!c.wet && Math.hypot(G.player.x - px, G.player.y - py) < 230) {
       ctx.font = '15px serif'; ctx.textAlign = 'center';
       ctx.fillText('💧', px + 15, py - 18 + Math.sin(t * 3) * 2.5);
     }
-    // maturity mini-bar
-    ctx.fillStyle = 'rgba(255,250,238,.92)'; rr(ctx, px - 15, py + 16, 30, 6, 3); ctx.fill();
-    ctx.fillStyle = g >= 1 ? '#f2b84b' : '#6abe6a'; rr(ctx, px - 14, py + 17, 28 * g, 4, 2); ctx.fill();
+    // maturity mini-bar only near the player — a bar under every plant
+    // was half the label clutter in the old screenshot
+    if (Math.hypot(G.player.x - px, G.player.y - py) < 190) {
+      ctx.fillStyle = 'rgba(255,250,238,.92)'; rr(ctx, px - 15, py + 16, 30, 6, 3); ctx.fill();
+      ctx.fillStyle = g >= 1 ? '#f2b84b' : '#6abe6a'; rr(ctx, px - 14, py + 17, 28 * g, 4, 2); ctx.fill();
+    }
   }
 }
 
-function drawRoute(ctx, G) {
-  const p = G.player, w = G.waypoint;
-  const py = p.y - 6 - elevAt(G, p.x, p.y), wy = w.y - 6 - elevAt(G, w.x, w.y);
-  ctx.strokeStyle = 'rgba(255,255,255,.95)'; ctx.lineWidth = 4; ctx.setLineDash([2, 12]); ctx.lineCap = 'round';
-  ctx.beginPath(); ctx.moveTo(p.x, py); ctx.lineTo(w.x, wy); ctx.stroke();
-  ctx.setLineDash([]);
-  ctx.font = '26px serif'; ctx.textAlign = 'center';
-  ctx.fillText('🚩', w.x, wy - 8 - Math.abs(Math.sin(G.time * 3)) * 6);
+// Quest / waypoint guidance without a dashed line across the world:
+// on screen, a soft pulsing ring marks the spot; off screen, an arrow
+// badge pinned to the screen edge points the way with the distance.
+// Drawn in screen space after the world (see drawWorld tail).
+function drawEdgeGuide(ctx, G, W, H) {
+  const target = G.questTarget || G.waypoint;
+  if (!target) return;
+  const { cam } = G;
+  const sx = W / 2 + (target.x - cam.x) * cam.zoom;
+  const sy = H / 2 + (target.y - elevAt(G, target.x, target.y) - cam.y) * cam.zoom * SQUASH;
+  const isQuest = !!G.questTarget;
+  const icon = isQuest ? '❗' : '🚩';
+  if (sx > 30 && sx < W - 30 && sy > 30 && sy < H - 30) {
+    // in view: gentle ring + bobbing marker, no line
+    const pulse = 1 + Math.sin(G.time * 4) * 0.12;
+    ctx.strokeStyle = isQuest ? 'rgba(255,190,60,.95)' : 'rgba(255,255,255,.9)';
+    ctx.lineWidth = 3.4;
+    ctx.beginPath(); ctx.ellipse(sx, sy + 8, 24 * pulse, 10 * pulse, 0, 0, 6.29); ctx.stroke();
+    ctx.font = '26px serif'; ctx.textAlign = 'center';
+    ctx.fillText(icon, sx, sy - 14 - Math.abs(Math.sin(G.time * 3.4)) * 7);
+    return;
+  }
+  // off view: clamp to the edge, arrow rotated toward the target
+  const margin = 46;
+  const ex = Math.max(margin, Math.min(W - margin, sx));
+  const ey = Math.max(margin, Math.min(H - margin, sy));
+  const ang = Math.atan2(sy - ey, sx - ex);
+  const distM = Math.round(Math.hypot(target.x - G.player.x, target.y - G.player.y) / TILE);
+  ctx.save(); ctx.translate(ex, ey);
+  ctx.fillStyle = 'rgba(80,55,30,.92)';
+  ctx.beginPath(); ctx.arc(0, 0, 27 + Math.sin(G.time * 4) * 1.6, 0, 6.29); ctx.fill();
+  ctx.strokeStyle = isQuest ? '#ffbe3c' : '#fff3d6'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.arc(0, 0, 27 + Math.sin(G.time * 4) * 1.6, 0, 6.29); ctx.stroke();
+  ctx.save(); ctx.rotate(ang);
+  ctx.fillStyle = '#fff7e8';
+  ctx.beginPath(); ctx.moveTo(19, 0); ctx.lineTo(6, -8); ctx.lineTo(6, 8); ctx.closePath(); ctx.fill();
+  ctx.restore();
+  ctx.font = '19px serif'; ctx.textAlign = 'center';
+  ctx.fillText(icon, -7, 7);
+  ctx.font = 'bold 12px Trebuchet MS, sans-serif'; ctx.fillStyle = '#fff7e8';
+  ctx.fillText(distM + 'm', 0, 42);
+  ctx.restore();
+}
+// Glowing quest badge over an NPC who currently has something for you.
+// NPCs without a quest show nothing at all.
+function drawQuestBadge(ctx, G, x, y) {
+  const bobY = Math.abs(Math.sin(G.time * 3.6)) * 6;
+  const glow = ctx.createRadialGradient(x, y - bobY, 2, x, y - bobY, 30);
+  glow.addColorStop(0, 'rgba(255,205,80,.85)');
+  glow.addColorStop(1, 'rgba(255,205,80,0)');
+  ctx.fillStyle = glow;
+  ctx.beginPath(); ctx.arc(x, y - bobY, 30, 0, 6.29); ctx.fill();
+  ctx.fillStyle = '#ffb52e';
+  ctx.beginPath(); ctx.arc(x, y - bobY, 13, 0, 6.29); ctx.fill();
+  ctx.strokeStyle = '#fff7e8'; ctx.lineWidth = 2.6;
+  ctx.beginPath(); ctx.arc(x, y - bobY, 13, 0, 6.29); ctx.stroke();
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 19px Trebuchet MS, sans-serif'; ctx.textAlign = 'center';
+  ctx.fillText('!', x, y - bobY + 7);
 }
 
 const BUILDING_STYLE = {
@@ -1042,23 +1771,30 @@ function drawFence(ctx, G, b) {
   const cx = b.x + TILE / 2, base = b.y + TILE - 4;
   const n = { l: fenceAt(G, b.tx - 1, b.ty), r: fenceAt(G, b.tx + 1, b.ty),
               u: fenceAt(G, b.tx, b.ty - 1), d: fenceAt(G, b.tx, b.ty + 1) };
-  shadow(ctx, cx, base + 4, 19);
+  shadow(ctx, cx, base + 4, 17);
   ctx.save(); ctx.translate(cx, base); ctx.scale(1, 1 / SQUASH);
+  // Continuous rails are the read (concept fence = two long warm rails
+  // with sparse posts), never a row of tall vertical rods: horizontal
+  // rails overrun the tile seam, north-south rails lean diagonally as
+  // they recede, and posts stand only at ends, corners and every
+  // second tile.
   const rail = (x0, y0, x1, y1) => {
-    ctx.strokeStyle = '#966f3e'; ctx.lineWidth = 7; ctx.lineCap = 'round';
+    ctx.strokeStyle = '#8a6238'; ctx.lineWidth = 6.4; ctx.lineCap = 'round';
     ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
-    ctx.strokeStyle = '#c49a68'; ctx.lineWidth = 4.4;
-    ctx.beginPath(); ctx.moveTo(x0, y0 - 1.6); ctx.lineTo(x1, y1 - 1.6); ctx.stroke();
+    ctx.strokeStyle = '#c99e6b'; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.moveTo(x0, y0 - 1.5); ctx.lineTo(x1, y1 - 1.5); ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,240,210,.5)'; ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.moveTo(x0, y0 - 3); ctx.lineTo(x1, y1 - 3); ctx.stroke();
   };
-  const post = (x, tall = 34) => {
-    ctx.fillStyle = '#8a6238'; rr(ctx, x - 4, -tall, 8, tall, 3.4); ctx.fill();
-    ctx.fillStyle = '#c49a68'; rr(ctx, x - 4, -tall, 3.4, tall, 1.7); ctx.fill();
-    ctx.fillStyle = '#a87f4e'; ctx.beginPath(); ctx.arc(x, -tall - 2, 5.4, 0, 6.29); ctx.fill();
-    ctx.fillStyle = '#e2c491'; ctx.beginPath(); ctx.arc(x - 1.6, -tall - 3.6, 2, 0, 6.29); ctx.fill();
+  const post = (x, tall = 30) => {
+    ctx.fillStyle = '#8a6238'; rr(ctx, x - 3.4, -tall, 6.8, tall, 3); ctx.fill();
+    ctx.fillStyle = '#c49a68'; rr(ctx, x - 3.4, -tall, 2.9, tall, 1.5); ctx.fill();
+    ctx.fillStyle = '#a87f4e'; ctx.beginPath(); ctx.arc(x, -tall - 1.6, 4.6, 0, 6.29); ctx.fill();
+    ctx.fillStyle = '#e2c491'; ctx.beginPath(); ctx.arc(x - 1.4, -tall - 3, 1.7, 0, 6.29); ctx.fill();
   };
   if (b.type === 'gate') {
     // Two gate posts and a little door swung open toward the viewer.
-    post(-TILE / 2 + 3, 38); post(TILE / 2 - 3, 38);
+    post(-TILE / 2 + 3, 34); post(TILE / 2 - 3, 34);
     ctx.save(); ctx.translate(-TILE / 2 + 3, 0); ctx.rotate(-0.62);
     for (let i = 0; i < 3; i++) { ctx.fillStyle = i % 2 ? '#b08954' : '#c49a68';
       rr(ctx, 3 + i * 10, -30, 8.4, 30, 3); ctx.fill(); }
@@ -1068,15 +1804,27 @@ function drawFence(ctx, G, b) {
     ctx.restore();
     ctx.restore(); return;
   }
-  // rails to each connected neighbour (half-tile each way, they meet)
-  if (n.l || (!n.r && !n.u && !n.d)) { rail(-TILE / 2, -26, 0, -26); rail(-TILE / 2, -13, 0, -13); }
-  if (n.r || (!n.l && !n.u && !n.d)) { rail(0, -26, TILE / 2, -26); rail(0, -13, TILE / 2, -13); }
-  if (n.u) { rail(0, -26, 0, -26 - TILE * 0.42); rail(0, -13, 0, -13 - TILE * 0.42); }
-  if (n.d) { rail(0, -26, 0, -26 + TILE * 0.42); rail(0, -13, 0, -13 + TILE * 0.42); }
-  // posts: centre joint always; end posts where a run terminates
-  post(0);
-  if (!n.l && (n.r || n.u || n.d)) post(-TILE / 2 + 2, 30);
-  if (!n.r && (n.l || n.u || n.d)) post(TILE / 2 - 2, 30);
+  // East-west run: one unbroken pair of rails across the whole tile,
+  // overrunning both seams so neighbours merge into a single line.
+  if (n.l || n.r || (!n.u && !n.d)) {
+    rail(-TILE / 2 - 3, -24, TILE / 2 + 3, -24);
+    rail(-TILE / 2 - 3, -12, TILE / 2 + 3, -12);
+  }
+  // North-south run: rails recede diagonally (leaning west as they go
+  // back, like the concept's side fences) instead of standing as
+  // vertical rods; the lean is shared so segments still join up.
+  if (n.u) { rail(2, -24, -2, -24 - TILE); rail(2, -12, -2, -12 - TILE); }
+  if (n.d && !n.u) { rail(2, -24, 6, -24 + TILE); rail(2, -12, 6, -12 + TILE); }
+  // Sparse posts: corners, ends and every second tile only.
+  const corner = (n.l || n.r) && (n.u || n.d);
+  const endEW = (n.l && !n.r && !n.u && !n.d) || (n.r && !n.l && !n.u && !n.d);
+  if (corner || endEW || (b.tx + b.ty) % 2 === 0)
+    post(corner ? 0 : 2, (n.u || n.d) && !n.l && !n.r ? 25 : 30);
+  if (!n.l && (n.r || n.u || n.d) && !n.u && !n.d) post(-TILE / 2 + 2, 28);
+  if (!n.r && (n.l || n.u || n.d) && !n.u && !n.d) post(TILE / 2 - 2, 28);
+  // grass + the odd flower softening the fence foot
+  if (hash(b.tx, b.ty) > 0.45) grassTuft(ctx, -13 + hash(b.ty, b.tx) * 26, 3, 0.65, G.time);
+  if (hash(b.tx + 9, b.ty) > 0.72) drawFlower(ctx, 12 - hash(b.tx, b.ty + 9) * 24, 0, 2.6, '#f49ac1');
   ctx.restore();
 }
 
@@ -1095,7 +1843,7 @@ function drawBuilding(ctx, G, b) {
     const base = y + h - 2;
     // Building-to-person scale: a 72px person stands under a ~88px door
     // (door ≈ 1.2× person height) and the whole house towers over them.
-    const sw = w * (b.type === 'coop' ? 1.28 : 1.5);
+    const sw = w * (b.type === 'coop' ? 1.16 : 1.34);
     const img = SPRITES[spriteName];
     const sh = sw * img.naturalHeight / img.naturalWidth;
     shadow(ctx, x + w / 2 + 8, base + 6, w * 0.56);
@@ -1114,17 +1862,40 @@ function drawBuilding(ctx, G, b) {
     }
     if (b.done.length) { ctx.font = '24px serif'; ctx.textAlign = 'center';
       ctx.fillText('🎁', x + w / 2, topY - 12 - Math.abs(Math.sin(G.time * 3.5)) * 6); }
-    // wooden name sign at the foot of the sprite
-    ctx.font = 'bold 13px Trebuchet MS, sans-serif'; ctx.textAlign = 'center';
-    const label = `${st.icon} ${st.name}`;
-    const tw = ctx.measureText(label).width + 18;
-    ctx.fillStyle = '#a87f4e'; rr(ctx, x + w / 2 - tw / 2, base + 8, tw, 21, 8); ctx.fill();
-    ctx.fillStyle = '#fff3df'; rr(ctx, x + w / 2 - tw / 2 + 2.5, base + 10.5, tw - 5, 16, 6); ctx.fill();
-    ctx.fillStyle = '#6b4a2b'; ctx.fillText(label, x + w / 2, base + 23);
-    // Stepping-stone path to the door — every house can be entered (E).
-    ctx.fillStyle = 'rgba(216,201,168,.95)';
-    for (let i = 0; i < 3; i++) { ctx.beginPath();
-      ctx.ellipse(x + w / 2 + (i % 2 ? 5 : -5), base + 34 + i * 13, 13 - i * 2, 5.5, 0, 0, 6.29); ctx.fill(); }
+    // wooden name sign only when the player is near — permanent signs
+    // on every building overlapped people/crops and flattened the scene
+    if (Math.hypot(G.player.x - (x + w / 2), G.player.y - base) < 195) {
+      ctx.font = 'bold 13px Trebuchet MS, sans-serif'; ctx.textAlign = 'center';
+      const label = `${st.icon} ${st.name}`;
+      const tw = ctx.measureText(label).width + 18;
+      ctx.fillStyle = '#a87f4e'; rr(ctx, x + w / 2 - tw / 2, base + 8, tw, 21, 8); ctx.fill();
+      ctx.fillStyle = '#fff3df'; rr(ctx, x + w / 2 - tw / 2 + 2.5, base + 10.5, tw - 5, 16, 6); ctx.fill();
+      ctx.fillStyle = '#6b4a2b'; ctx.fillText(label, x + w / 2, base + 23);
+    }
+    // Lived-in frontage (concept houses sit in flowerbeds and clutter,
+    // never on bare lawn): leaf-puff flowerbeds flanking the door,
+    // terracotta pots, and a barrel / hay / crate prop at each corner.
+    // Deterministic per building; door centre and name sign stay clear.
+    const seedF = hash(b.tx * 3, b.ty * 5);
+    const bedCols = ['#f49ac1', '#ffd76a', '#c9a7eb', '#ff9d76'];
+    for (const side of [-1, 1]) {
+      const bx = x + w / 2 + side * w * 0.33;
+      leafPuffs(ctx, bx, base + 7, Math.min(24, w * 0.16), b.tx * 41 + b.ty * 7 + side,
+        bedCols[Math.floor(seedF * 4 + (side > 0 ? 1 : 0)) % 4]);
+      // terracotta flower pot by the door
+      const potX = x + w / 2 + side * 30;
+      ctx.fillStyle = '#c46a48';
+      poly(ctx, [[potX - 8, base + 16], [potX - 6, base + 4], [potX + 6, base + 4], [potX + 8, base + 16]]);
+      ctx.fill();
+      ctx.fillStyle = '#a8573c'; rr(ctx, potX - 8.5, base + 1, 17, 5, 2.4); ctx.fill();
+      leafPuffs(ctx, potX, base - 2, 10, b.tx * 53 + side * 3, bedCols[(b.tx + (side > 0 ? 2 : 0)) % 4]);
+    }
+    const propL = seedF > 0.5 ? 'barrel' : 'hay';
+    const propR = seedF > 0.35 ? 'crate' : 'barrel';
+    drawObject(ctx, G, { kind: propL, x: x + 4, y: base + 2, tx: b.tx, ty: b.ty, shake: 0 });
+    drawObject(ctx, G, { kind: propR, x: x + w - 4, y: base + 4, tx: b.tx + 2, ty: b.ty, shake: 0 });
+    if (b.type === 'barn' || b.type === 'coop')
+      drawObject(ctx, G, { kind: 'hay', x: x + w + 16, y: base + 6, tx: b.tx + 4, ty: b.ty, shake: 0 });
     return;
   }
   const base = y + h - 4;
@@ -1279,13 +2050,15 @@ function drawBuilding(ctx, G, b) {
   }
   if (b.done.length) { ctx.font = '22px serif'; ctx.textAlign = 'center';
     ctx.fillText('🎁', cxF, ridge - 14 - Math.abs(Math.sin(G.time * 3.5)) * 6); }
-  // wooden name sign
-  ctx.font = 'bold 13px Trebuchet MS, sans-serif'; ctx.textAlign = 'center';
-  const label = `${st.icon} ${st.name}`;
-  const tw = ctx.measureText(label).width + 18;
-  ctx.fillStyle = '#a87f4e'; rr(ctx, cxF - tw / 2, base + 8, tw, 21, 8); ctx.fill();
-  ctx.fillStyle = '#fff3df'; rr(ctx, cxF - tw / 2 + 2.5, base + 10.5, tw - 5, 16, 6); ctx.fill();
-  ctx.fillStyle = '#6b4a2b'; ctx.fillText(label, cxF, base + 23);
+  // wooden name sign, near player only (see sprite path)
+  if (Math.hypot(G.player.x - cxF, G.player.y - base) < 195) {
+    ctx.font = 'bold 13px Trebuchet MS, sans-serif'; ctx.textAlign = 'center';
+    const label = `${st.icon} ${st.name}`;
+    const tw = ctx.measureText(label).width + 18;
+    ctx.fillStyle = '#a87f4e'; rr(ctx, cxF - tw / 2, base + 8, tw, 21, 8); ctx.fill();
+    ctx.fillStyle = '#fff3df'; rr(ctx, cxF - tw / 2 + 2.5, base + 10.5, tw - 5, 16, 6); ctx.fill();
+    ctx.fillStyle = '#6b4a2b'; ctx.fillText(label, cxF, base + 23);
+  }
 }
 
 export function progressBar(ctx, x, y, w, frac, color, icon) {
@@ -1304,9 +2077,9 @@ export function progressBar(ctx, x, y, w, frac, color, icon) {
 // twice a person), pines a little taller, sakura a touch lower — with only
 // a ±5% per-tree natural variation, never a jumble of sizes.
 const OBJECT_SPRITE = {
-  tree: ['tree', 150], pine: ['pine', 170], sakura: ['sakura', 146],
-  apple: ['apple', 150], peach: ['peach', 150], pear: ['pear', 150],
-  windmill: ['windmill', 210], lighthouse: ['lighthouse', 222], clocktower: ['clocktower', 232],
+  tree: ['tree', 110], pine: ['pine', 92], sakura: ['sakura', 112],
+  apple: ['apple', 110], peach: ['peach', 110], pear: ['pear', 110],
+  windmill: ['windmill', 192], lighthouse: ['lighthouse', 205], clocktower: ['clocktower', 212],
   stall: ['stall', 132, 'w'], beehive: ['beehive', 58], fence: ['fence', 54, 'w'],
   lamp: ['lamp', 76], barrel: ['barrel', 46], hay: ['hay', 60, 'w'],
   sunflower: ['sunflower', 68], lavender: ['lavender', 58, 'w'], mushroom: ['mushroom', 50],
@@ -1320,7 +2093,25 @@ function drawObject(ctx, G, o) {
   const { x, y } = o, t = G.time, sway = Math.sin(t * 1.8 + x * 0.03) * 2.4;
   const shake = o.shake > 0 ? Math.sin(t * 40) * 3.5 * o.shake : 0;
   const big = [...TREE_KINDS, 'windmill', 'lighthouse', 'waterfall', 'clocktower'].includes(o.kind);
-  shadow(ctx, x, y + 8, big ? 42 : 19);
+  if (o.kind === 'mound') {
+    // Layered grassy hillock: shaded south skirt, lit crest, tufts and
+    // flowers on top — foreground relief on the flat plain.
+    shadow(ctx, x, y + 14, 52);
+    // Hillock built from overlapping leaf puffs + brush strokes, lit
+    // crest upper-left — no stacked solid ellipses (sticker ovals).
+    leafPuffs(ctx, x, y + 2, 46, o.tx * 61 + o.ty, null);
+    leafPuffs(ctx, x - 8, y - 8, 32, o.tx * 67 + o.ty, '#f49ac1');
+    for (let i = 0; i < 9; i++)
+      brushStroke(ctx, x - 34 + hash(o.tx + i, o.ty) * 62, y - 14 + hash(o.tx, o.ty + i) * 24,
+        20 + hash(i, o.tx) * 14, 3.4, 'rgba(224,248,190,.30)', o.tx * 71 + i);
+    grassTuft(ctx, x - 24, y - 6, 1, t); grassTuft(ctx, x + 6, y - 13, 1.1, t);
+    grassTuft(ctx, x + 28, y - 2, 0.9, t);
+    drawFlower(ctx, x - 8, y - 16, 3, '#f49ac1');
+    drawFlower(ctx, x + 16, y - 9, 2.7, '#ffd76a');
+    drawFlower(ctx, x - 30, y - 3, 2.5, '#ffffff');
+    return;
+  }
+  shadow(ctx, x, y + 8, big ? 38 : 19);
   const sp = OBJECT_SPRITE[o.kind];
   if (sp && spriteReady(sp[0])) {
     const rot = SWAY_KINDS.includes(o.kind) ? Math.sin(t * 1.6 + x * 0.04) * 0.018 : 0;
@@ -1328,6 +2119,23 @@ function drawObject(ctx, G, o) {
     const vary = TREE_KINDS.includes(o.kind) ? 0.95 + hash(o.tx, o.ty) * 0.1 : 1;
     if (sp[2] === 'w') drawSpriteW(ctx, sp[0], x + shake, y + 12, sp[1] * vary, { rot });
     else drawSpriteH(ctx, sp[0], x + shake, y + 12, sp[1] * vary, { rot });
+    if (TREE_KINDS.includes(o.kind)) {
+      // Root flare + leaf litter + grass collar plant the sprite into
+      // the ground plane so the trunk never floats or spears the bank.
+      ctx.fillStyle = 'rgba(92,64,38,.55)';
+      ctx.beginPath(); ctx.ellipse(x, y + 13, 21, 6.5, 0, 0, 6.29); ctx.fill();
+      ctx.fillStyle = 'rgba(150,110,66,.6)';
+      ctx.beginPath(); ctx.ellipse(x - 5, y + 10.5, 13, 4.2, -0.15, 0, 6.29); ctx.fill();
+      for (let i = 0; i < 7; i++) {
+        const lx = x - 30 + hash(o.tx + i * 3, o.ty) * 60;
+        const ly = y + 12 + hash(o.tx, o.ty + i * 3) * 9;
+        ctx.fillStyle = o.kind === 'sakura' ? 'rgba(247,195,217,.75)'
+          : i % 2 ? 'rgba(110,175,90,.7)' : 'rgba(190,170,90,.65)';
+        ctx.beginPath(); ctx.ellipse(lx, ly, 4.6, 2.1, hash(i, o.tx) * 3, 0, 6.29); ctx.fill();
+      }
+      grassTuft(ctx, x - 24, y + 15, 0.9, t);
+      grassTuft(ctx, x + 25, y + 16, 0.8, t);
+    }
     // living overlays the still sprite cannot do itself
     if (o.kind === 'lamp' && G.night > 0.12) {
       const grad = ctx.createRadialGradient(x, y - 62, 3, x, y - 62, 78);
@@ -1346,6 +2154,11 @@ function drawObject(ctx, G, o) {
       ctx.fillStyle = 'rgba(247,195,217,.9)';
       for (let i = 0; i < 5; i++) { const ph = (t * 0.13 + hash(o.tx + i, o.ty)) % 1;
         ctx.beginPath(); ctx.ellipse(x - 26 + ph * 58, y - 84 + ph * 92, 4.2, 2.6, ph * 5, 0, 6.29); ctx.fill(); }
+    }
+    if (o.kind === 'stall') {
+      // market clutter at the stall foot: produce crate + barrel
+      drawObject(ctx, G, { kind: 'crate', x: x - 52, y: y + 8, tx: o.tx, ty: o.ty, shake: 0 });
+      drawObject(ctx, G, { kind: 'barrel', x: x + 54, y: y + 10, tx: o.tx + 1, ty: o.ty, shake: 0 });
     }
     if (o.kind === 'beehive') {
       for (let i = 0; i < 3; i++) { const a = t * 2.6 + i * 2.1;
@@ -1907,8 +2720,8 @@ const ANIMAL_STYLE = {
 // left). Sized against the 86px-tall person so relative scale reads true:
 // hens/ducks/rabbits are knee-high, cats/dogs mid, sheep/pigs/goats waist
 // to chest, deer/cows/horses the biggest things on the island.
-const ANIMAL_SPRITE_H = { horse: 76, cow: 66, sheep: 50, pig: 47, chicken: 29,
-  duck: 30, cat: 34, dog: 40, goat: 52, rabbit: 27, fox: 39, deer: 64 };
+const ANIMAL_SPRITE_H = { horse: 84, cow: 72, sheep: 55, pig: 52, chicken: 32,
+  duck: 33, cat: 37, dog: 44, goat: 57, rabbit: 30, fox: 43, deer: 70 };
 
 export function drawAnimal(ctx, G, a) {
   const st = ANIMAL_STYLE[a.kind], s = st.size, t = G.time;
@@ -1994,18 +2807,27 @@ export function drawAnimal(ctx, G, a) {
   else if (a.hearts > 0) ctx.fillText('💗', a.x + Math.sin(t * 5) * 6, a.y - 44 * s - (1 - a.hearts) * 16);
 }
 
-export function drawPerson(ctx, x, y, color, icon, t, moving, name, sprite, flip, action) {
-  const bob = moving ? Math.abs(Math.sin(t * 10)) * 4.4 : Math.sin(t * 2.2) * 1;
-  shadow(ctx, x, y + 15, 18);
+export function drawPerson(ctx, x, y, color, icon, t, moving, name, sprite, flip, action, scale = 1) {
+  const bob = (moving ? Math.abs(Math.sin(t * 10)) * 5.2 : Math.sin(t * 2.2) * 1) * scale;
+  shadow(ctx, x, y + 15 * scale, 18 * scale);
+  if (moving) { // footstep dust puffs, alternating with the stride
+    const ph = (t * 10) % Math.PI;
+    ctx.fillStyle = `rgba(238,226,200,${0.5 * (1 - ph / Math.PI)})`;
+    const side = Math.floor(t * 10 / Math.PI) % 2 ? 1 : -1;
+    ctx.beginPath();
+    ctx.ellipse(x - side * 12 * scale, y + 14 * scale, (5 + ph * 4) * scale, 3 * scale, 0, 0, 6.29);
+    ctx.fill();
+  }
   if (sprite && spriteReady(sprite)) {
     // 72px adult: cottage doors (~88px) clear the head by ~1.2×, houses
     // and trees tower properly, animals scale against this.
     // Skeletal rig: legs stride, arms counter-swing, work poses chop/pour.
-    const h = sprite === 'kid' ? 56 : 72;
-    drawPersonRig(ctx, sprite, x, y + 15 - bob, h, t, moving, !!flip, action);
+    // `scale` lets interiors size the hero to the room (depth-scaled).
+    const h = (sprite === 'kid' ? 60 : 78) * scale;
+    drawPersonRig(ctx, sprite, x, y + 15 * scale - bob, h, t, moving, !!flip, action);
     if (action && action !== 'idle' && action !== 'walk')
-      drawTool(ctx, x, y + 15 - bob, h, action, t, !!flip);
-    const topY = spriteTopY(sprite, y + 15, h);
+      drawTool(ctx, x, y + 15 * scale - bob, h, action, t, !!flip);
+    const topY = spriteTopY(sprite, y + 15 * scale, h);
     if (icon) { ctx.font = '19px serif'; ctx.textAlign = 'center';
       ctx.fillText(icon, x + 24, topY + 16 - bob); }
     if (name) {
@@ -2145,6 +2967,27 @@ function drawMerchant(ctx, G) {
 }
 
 function drawGhost(ctx, G) {
+  if (G.areaTiles && G.areaTiles.length) {
+    // Dragging a rectangle of 1×1 pieces: preview the whole patch.
+    const stA = buildingStyle(G.buildSel);
+    for (const seg of G.areaTiles) {
+      ctx.fillStyle = seg.ok ? 'rgba(110,220,120,.45)' : 'rgba(235,90,90,.5)';
+      const segLift = Math.round(tileHeight(G.world, seg.tx, seg.ty)) * ELEV;
+      rr(ctx, seg.tx * TILE + 3, seg.ty * TILE + 3 - segLift,
+        (seg.w || 1) * TILE - 6, (seg.h || 1) * TILE - 6, 7); ctx.fill();
+      ctx.strokeStyle = seg.ok ? 'rgba(63,154,78,.8)' : 'rgba(192,57,43,.8)';
+      ctx.lineWidth = 2; ctx.stroke();
+    }
+    const okN = G.areaTiles.filter(s => s.ok).length;
+    const mid = G.areaTiles[Math.floor(G.areaTiles.length / 2)];
+    ctx.font = 'bold 15px Trebuchet MS, sans-serif'; ctx.textAlign = 'center';
+    const label = `${stA.icon} ${stA.name} ×${okN} — release to build (${okN * (stA.cost || 0)} 🪙)`;
+    const tw = ctx.measureText(label).width + 24;
+    ctx.fillStyle = 'rgba(80,55,30,.92)';
+    rr(ctx, mid.tx * TILE + 20 - tw / 2, mid.ty * TILE - 40, tw, 27, 13); ctx.fill();
+    ctx.fillStyle = '#fff7e8'; ctx.fillText(label, mid.tx * TILE + 20, mid.ty * TILE - 22);
+    return;
+  }
   const g = G.buildGhost, st = buildingStyle(g.type);
   if (G.fenceLine && G.fenceLine.length) {
     // Dragging a fence: preview the whole run, green where it can go.
@@ -2223,6 +3066,26 @@ function drawPlots(ctx, G) {
 }
 
 function drawEffects(ctx, G) {
+  // Channelled interaction: progress arc + bar + label over the target,
+  // pulsing ring at its base — the work visibly takes time.
+  if (G.busy) {
+    const b = G.busy, p = Math.min(1, b.t / b.total);
+    ctx.strokeStyle = `rgba(255,215,106,${0.55 + Math.sin(G.time * 6) * 0.25})`;
+    ctx.lineWidth = 3.4;
+    ctx.beginPath(); ctx.ellipse(b.x, b.y + 22, 30, 10, 0, 0, 6.29); ctx.stroke();
+    const bx = b.x, by = b.y - 74;
+    ctx.font = 'bold 13.5px Trebuchet MS, sans-serif'; ctx.textAlign = 'center';
+    const bw = Math.max(124, ctx.measureText(b.label).width + 44);
+    ctx.fillStyle = 'rgba(80,55,30,.92)';
+    rr(ctx, bx - bw / 2, by - 17, bw, 34, 17); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,240,200,.85)'; ctx.lineWidth = 2;
+    rr(ctx, bx - bw / 2, by - 17, bw, 34, 17); ctx.stroke();
+    ctx.fillStyle = '#fff7e8'; ctx.fillText(b.label, bx - 8, by - 1);
+    ctx.fillStyle = 'rgba(255,250,238,.35)'; rr(ctx, bx - bw / 2 + 12, by + 6, bw - 24, 6, 3); ctx.fill();
+    ctx.fillStyle = '#ffd76a'; rr(ctx, bx - bw / 2 + 12, by + 6, (bw - 24) * p, 6, 3); ctx.fill();
+    ctx.font = '19px serif';
+    ctx.fillText(b.icon, bx + bw / 2 - 16, by - 12 - Math.abs(Math.sin(G.time * 5)) * 5);
+  }
   for (const e of G.effects) {
     const p = 1 - e.t / e.total;
     if (e.kind === 'burst') {
@@ -2257,13 +3120,34 @@ function drawAtmosphere(ctx, G, W, H) {
   // warm sunlight wash + soft vignette, like the concept art's glow
   if (G.night < 0.6) {
     const sun = ctx.createRadialGradient(W * 0.72, -H * 0.25, 60, W * 0.72, -H * 0.25, H * 1.25);
-    sun.addColorStop(0, `rgba(255,240,190,${0.20 * (1 - G.night)})`);
+    sun.addColorStop(0, `rgba(255,236,170,${0.30 * (1 - G.night)})`);
     sun.addColorStop(1, 'rgba(255,240,190,0)');
     ctx.fillStyle = sun; ctx.fillRect(0, 0, W, H);
+  }
+  // whole-scene warm grade (soft-light) so sprites, ground and water
+  // share one sunlight instead of reading as pasted layers
+  if (G.night < 0.6) {
+    ctx.save(); ctx.globalCompositeOperation = 'soft-light';
+    ctx.fillStyle = `rgba(255,176,102,${0.34 * (1 - G.night)})`;
+    ctx.fillRect(0, 0, W, H); ctx.restore();
+    ctx.fillStyle = `rgba(255,214,140,${0.04 * (1 - G.night)})`;
+    ctx.fillRect(0, 0, W, H);
   }
   const vig = ctx.createRadialGradient(W / 2, H / 2, H * 0.52, W / 2, H / 2, H * 1.05);
   vig.addColorStop(0, 'rgba(60,40,20,0)'); vig.addColorStop(1, 'rgba(60,40,20,.20)');
   ctx.fillStyle = vig; ctx.fillRect(0, 0, W, H);
+  // Depth cues: pale aerial haze over the far (top) ground, and a soft
+  // dark foreground falloff at the bottom edge, like looking across a
+  // diorama — near ground reads nearer, far ground recedes.
+  if (G.night < 0.5) {
+    const haze = ctx.createLinearGradient(0, 0, 0, H * 0.42);
+    haze.addColorStop(0, `rgba(214,238,248,${0.30 * (1 - G.night)})`);
+    haze.addColorStop(1, 'rgba(214,238,248,0)');
+    ctx.fillStyle = haze; ctx.fillRect(0, 0, W, H * 0.42);
+  }
+  const fg = ctx.createLinearGradient(0, H * 0.82, 0, H);
+  fg.addColorStop(0, 'rgba(46,64,34,0)'); fg.addColorStop(1, 'rgba(46,64,34,.20)');
+  ctx.fillStyle = fg; ctx.fillRect(0, H * 0.82, W, H * 0.18);
   // warm dusk / night tint
   if (G.night > 0.02) { ctx.fillStyle = `rgba(28,32,74,${G.night * 0.42})`; ctx.fillRect(0, 0, W, H); }
   if (G.dusk > 0.02) { ctx.fillStyle = `rgba(244,140,90,${G.dusk * 0.16})`; ctx.fillRect(0, 0, W, H); }
@@ -2327,21 +3211,54 @@ export function drawInterior(ctx, G, W, H) {
   const img = INTERIOR_IMG[def.img];
   ctx.fillStyle = '#3a2a1c'; ctx.fillRect(0, 0, W, H);
   if (img && img.complete && img.naturalWidth) {
-    // cover-fit the painted room, gently breathing with a warm light wash
-    const s = Math.max(W / img.naturalWidth, H / img.naturalHeight);
+    // Cover-fit with headroom, then parallax: the back wall drifts a
+    // little against the hero's steps, so the room has depth instead of
+    // reading as a flat backdrop photograph.
+    const s = Math.max(W / img.naturalWidth, H / img.naturalHeight) * 1.09;
     const dw = img.naturalWidth * s, dh = img.naturalHeight * s;
-    ctx.drawImage(img, (W - dw) / 2, (H - dh) / 2, dw, dh);
+    const parX = -(room.px - W / 2) * 0.035, parY = -(room.py - H * 0.72) * 0.02;
+    try { ctx.filter = 'saturate(1.1) contrast(1.05)'; } catch (e) { /* plain */ }
+    ctx.drawImage(img, (W - dw) / 2 + parX, (H - dh) / 2 + parY, dw, dh);
+    try { ctx.filter = 'none'; } catch (e) { /* plain */ }
   } else {
     ctx.fillStyle = '#e8d3ae'; ctx.fillRect(0, 0, W, 330);
     ctx.fillStyle = '#b08954'; ctx.fillRect(0, 330, W, H - 330);
   }
+  // The painted room already has its floorboards and rug — no code-drawn
+  // plank grid or flat ellipse rug over it (that read as colour blocks).
+  // Only a soft contact pool under the hero's feet grounds her in it.
+  const pool = ctx.createRadialGradient(room.px, room.py + 16, 6, room.px, room.py + 16, 74);
+  pool.addColorStop(0, 'rgba(70,44,22,.34)'); pool.addColorStop(1, 'rgba(70,44,22,0)');
+  ctx.fillStyle = pool;
+  ctx.beginPath(); ctx.ellipse(room.px, room.py + 16, 74, 22, 0, 0, 6.29); ctx.fill();
+  // Window light shaft raking across the room from upper left
+  const shaft = ctx.createLinearGradient(120, 0, 760, H);
+  shaft.addColorStop(0, 'rgba(255,240,190,.20)');
+  shaft.addColorStop(0.55, 'rgba(255,240,190,.05)');
+  shaft.addColorStop(1, 'rgba(255,240,190,0)');
+  ctx.fillStyle = shaft;
+  poly(ctx, [[90, 0], [430, 0], [900, H], [420, H]]); ctx.fill();
   const warm = ctx.createRadialGradient(W / 2, H * 0.32, 80, W / 2, H * 0.4, H);
-  warm.addColorStop(0, 'rgba(255,226,160,.16)'); warm.addColorStop(1, 'rgba(70,40,16,.28)');
+  warm.addColorStop(0, 'rgba(255,226,160,.14)'); warm.addColorStop(1, 'rgba(70,40,16,.30)');
   ctx.fillStyle = warm; ctx.fillRect(0, 0, W, H);
   if (G.night > 0.05) { ctx.fillStyle = `rgba(40,36,80,${G.night * 0.22})`; ctx.fillRect(0, 0, W, H); }
-  // interact spot markers bob over the furniture they belong to
+  // interact spot markers bob over the furniture they belong to, with a
+  // glowing floor ring so the usable spot reads on the ground plane
   for (const spot of def.spots) {
     const near = Math.hypot(room.px - spot.x, room.py - spot.y) < 120;
+    ctx.strokeStyle = near ? 'rgba(255,205,80,.95)' : 'rgba(255,225,160,.45)';
+    ctx.lineWidth = near ? 4 : 2.6;
+    const rp = 1 + Math.sin(G.time * 4) * 0.08;
+    ctx.beginPath(); ctx.ellipse(spot.x, spot.y + 16, 46 * rp, 15 * rp, 0, 0, 6.29); ctx.stroke();
+    if (spot.id === 'machine') { // steam puffs: the machine is alive
+      for (let i = 0; i < 3; i++) {
+        const ph = (G.time * 0.45 + i / 3) % 1;
+        ctx.fillStyle = `rgba(255,255,255,${0.55 * (1 - ph)})`;
+        ctx.beginPath();
+        ctx.arc(spot.x + 70 + Math.sin(ph * 7 + i) * 9, spot.y - 150 - ph * 62, 8 + ph * 13, 0, 6.29);
+        ctx.fill();
+      }
+    }
     ctx.font = '26px serif'; ctx.textAlign = 'center';
     ctx.globalAlpha = near ? 1 : 0.75;
     ctx.fillText(spot.icon, spot.x, spot.y - 96 - Math.abs(Math.sin(G.time * 3)) * 7);
@@ -2358,10 +3275,42 @@ export function drawInterior(ctx, G, W, H) {
   ctx.strokeStyle = '#e8c9a0'; ctx.lineWidth = 3; rr(ctx, INTERIOR.door.x - 54, INTERIOR.door.y - 2, 108, 28, 8); ctx.stroke();
   ctx.font = 'bold 15px Trebuchet MS, sans-serif'; ctx.textAlign = 'center';
   ctx.fillStyle = '#fff7e8'; ctx.fillText('🚪 Leave', INTERIOR.door.x, INTERIOR.door.y + 18);
-  // the hero, same skeletal rig, sized to the room's furniture
+  // The hero INSIDE the room, depth-scaled: small near the back wall,
+  // big near the door — walking toward the viewer grows her, which is
+  // what makes the room feel like a space instead of a picture.
   const flip = Math.cos(G.player.dir) < 0;
+  const depth = Math.max(0, Math.min(1, (room.py - 340) / 330));
+  // Sized against the furniture: chair backs ~150px, table top at waist
+  // height mid-room, bed length ~1.6× her height. ~200px screen height
+  // at the back wall growing to ~275px at the door (h/SQUASH on screen).
+  const heroScale = 2.35 + depth * 0.85;
   drawPerson(ctx, room.px, room.py, '#e57ba0', null, G.time, room.moving,
-    null, 'player', flip, room.moving ? 'walk' : 'idle');
+    null, 'player', flip, room.moving ? 'walk' : 'idle', heroScale);
+  // Foreground furniture silhouettes (table edge + plant, bottom corners)
+  // drawn OVER the hero's feet when she passes behind them: real occlusion.
+  // Soft out-of-focus foreground edges (gradient, not flat blocks)
+  for (const [fx, fw, fh] of [[-40, 300, 84], [W - 240, 280, 72]]) {
+    const fg = ctx.createLinearGradient(0, H - fh, 0, H);
+    fg.addColorStop(0, 'rgba(96,64,38,.55)'); fg.addColorStop(0.25, 'rgba(74,48,28,.88)');
+    fg.addColorStop(1, 'rgba(52,34,20,.96)');
+    ctx.fillStyle = fg; rr(ctx, fx, H - fh, fw, fh + 20, 22); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,226,180,.35)'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(fx + 16, H - fh + 3); ctx.lineTo(fx + fw - 16, H - fh + 3); ctx.stroke();
+  }
+  // potted plant on the right foreground table, leaves swaying
+  ctx.fillStyle = '#b45a3c';
+  poly(ctx, [[W - 118, H - 78], [W - 78, H - 78], [W - 86, H - 40], [W - 110, H - 40]]); ctx.fill();
+  ctx.strokeStyle = '#4e9a5e'; ctx.lineWidth = 5; ctx.lineCap = 'round';
+  for (let i = -2; i <= 2; i++) {
+    const sway = Math.sin(G.time * 1.9 + i) * 4;
+    ctx.beginPath(); ctx.moveTo(W - 98, H - 76);
+    ctx.quadraticCurveTo(W - 98 + i * 13, H - 112, W - 98 + i * 21 + sway, H - 128 + Math.abs(i) * 9);
+    ctx.stroke();
+  }
+  // soft foreground falloff so the near edge sits closest to the viewer
+  const fgI = ctx.createLinearGradient(0, H * 0.86, 0, H);
+  fgI.addColorStop(0, 'rgba(40,26,14,0)'); fgI.addColorStop(1, 'rgba(40,26,14,.26)');
+  ctx.fillStyle = fgI; ctx.fillRect(0, H * 0.86, W, H * 0.14);
   // room title plaque
   const st = buildingStyle(room.building.type);
   ctx.font = 'bold 19px Trebuchet MS, sans-serif';
@@ -2400,10 +3349,9 @@ export function drawMinimap(ctx, G) {
     rr(ctx, lm.x * TILE * sx - tw / 2, lm.y * TILE * sy - 6, tw, 11, 5); ctx.fill();
     ctx.fillStyle = '#6b4a2b'; ctx.fillText(label, lm.x * TILE * sx, lm.y * TILE * sy + 3);
   }
+  ctx.font = '11px serif';
+  for (const pt of G.petals || []) ctx.fillText('🌸', pt.x * sx, pt.y * sy);
   if (G.waypoint) {
-    ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.setLineDash([3, 4]);
-    ctx.beginPath(); ctx.moveTo(G.player.x * sx, G.player.y * sy);
-    ctx.lineTo(G.waypoint.x * sx, G.waypoint.y * sy); ctx.stroke(); ctx.setLineDash([]);
     ctx.font = '13px serif'; ctx.fillText('🚩', G.waypoint.x * sx, G.waypoint.y * sy);
   }
   if (G.merchant.present) { ctx.font = '15px serif';

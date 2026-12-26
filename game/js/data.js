@@ -101,7 +101,7 @@ export const LANDMARKS = [
 // help -> buy land -> pony -> thriving island. Rewards are sized so each
 // step funds the next build; nothing is gated, the chain only guides.
 export const QUESTS = [
-  { id: 'meet',    text: 'Talk to Mayor Momo in the village (follow the dashed route)', reward: 30 },
+  { id: 'meet',    text: 'Talk to Mayor Momo in the village (follow the edge arrow to her glowing !)', reward: 30 },
   { id: 'harvest', text: 'Harvest 6 crops from your little field (water with E, keys 1–6 plant)', need: 6, reward: 40 },
   { id: 'sell',    text: 'Sell goods to a merchant truck at the station', need: 1, reward: 60 },
   { id: 'coop',    text: 'Build a Chicken Coop (press B, place it anywhere green)', need: 1, reward: 50 },

@@ -8,7 +8,8 @@ export const MH = 54;          // map height in tiles
 
 // Tile kinds
 export const T = { WATER: 0, SAND: 1, GRASS: 2, GRASS2: 3, SOIL: 4, SOIL_WET: 5,
-                   ROAD: 6, STONE_ROAD: 7, BRIDGE: 8, SALT: 9, PLAZA: 10, FLOWER: 11 };
+                   ROAD: 6, STONE_ROAD: 7, BRIDGE: 8, SALT: 9, PLAZA: 10, FLOWER: 11,
+                   MUD: 12 };   // muddy lowland / depression, walkable, puddled
 
 let seed = 20261224;
 export function rnd() { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; }
@@ -59,6 +60,40 @@ export function buildWorld() {
   // the windmill ramp, and the east-west road runs along the terrace foot.
   roadH(18, 52, 33); roadV(15, 33, 35); roadV(33, 45, 20); roadH(20, 35, 45);
   roadV(33, 40, 52); roadH(35, 46, 14);
+  // Petal River: a real meandering river down the west side of the farm,
+  // from the north highland foot to the sea, so the starting view already
+  // has the reference art's layers — water below, banks, bridges where
+  // the roads cross, fields and farmhouse on the near bank, village
+  // beyond. Roads crossing it become plank bridges (walkable); a foot
+  // bridge at the farm lane (y=27) keeps both banks reachable on foot.
+  for (let y = 15; y <= 49; y++) {
+    const cx = 24 + Math.round(Math.sin((y - 15) * 0.32) * 1.6);
+    for (const x of [cx, cx + 1]) {           // two tiles wide: a river, not a ditch
+      const t = at(x, y);
+      if (t === T.ROAD || t === T.PLAZA || y === 27) set(x, y, T.BRIDGE);
+      else if (t !== T.SOIL && t !== T.SALT) set(x, y, T.WATER);
+    }
+    // Muddy bank patches hug one side at a time, alternating with the
+    // meander — continuous mud both sides reads as a tiled channel.
+    const bx = (y % 4 < 2) ? cx - 1 : cx + 2;
+    const bt = at(bx, y);
+    if ((bt === T.GRASS || bt === T.GRASS2) && rnd() < 0.62) set(bx, y, T.MUD);
+  }
+  // Two proper depressions (洼地): a reed hollow south-west of the farm
+  // and a muddy dip east of the village — sunken, puddled, darker than
+  // the meadow around them, ringed with grass so the dip reads.
+  const depression = (cx, cy, rx, ry) => {
+    for (let y = Math.floor(cy - ry); y <= cy + ry; y++)
+      for (let x = Math.floor(cx - rx); x <= cx + rx; x++) {
+        const d = ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2;
+        const t = at(x, y);
+        if (d < 1 && (t === T.GRASS || t === T.GRASS2 || t === T.FLOWER))
+          set(x, y, d < 0.22 ? T.WATER : T.MUD);
+      }
+  };
+  depression(8, 38, 3.2, 2.2);
+  depression(44, 23, 3.4, 2.0);
+  depression(58, 31, 2.6, 1.8);
   // Flower meadows grow as islands, not uniform scatter: a handful of
   // drifts with quiet grass between them (terrain study §1.6).
   for (let i = 0; i < 16; i++) {
@@ -140,6 +175,12 @@ export function buildWorld() {
   addObj('signpost', 21, 32); addObj('signpost', 34, 32); addObj('signpost', 50, 35);
   addObj('trough', 15, 23); addObj('trough', 27, 22);
   addObj('umbrella', 22, 46); addObj('umbrella', 27, 47);
+  // Grassy mounds on the flat: low layered hillocks (walk-through) so the
+  // farm/village plain has foreground/background relief like the concept
+  // art instead of one billiard table. Depth-sorted by base like trees.
+  for (const [mx, my] of [[7, 21], [21, 19], [29, 24], [12, 34], [31, 38],
+                          [41, 29], [48, 43], [18, 41], [56, 24], [38, 18]])
+    if (free(mx, my)) addObj('mound', mx, my);
 
   const buildings = [];  // placed/prebuilt: {type,x,y,w,h,queue,done,buildT,level}
   const addB = (type, x, y, prebuilt = true) => buildings.push({
@@ -175,7 +216,7 @@ export function buildWorld() {
   const npcs = [
     { id: 'momo',   name: 'Mayor Momo', icon: '🦉', x: 35 * TILE, y: 32 * TILE, color: '#9a7ec8', line: 0 },
     { id: 'baker',  name: 'Baker Bea',  icon: '👩‍🍳', x: 38 * TILE, y: 35 * TILE, color: '#e57ba0', line: 0 },
-    { id: 'fisher', name: 'Fisher Finn',icon: '🎣', x: 25 * TILE, y: 46 * TILE, color: '#5a9ec8', line: 0 },
+    { id: 'fisher', name: 'Fisher Finn',icon: '🎣', x: 22 * TILE, y: 46 * TILE, color: '#5a9ec8', line: 0 },
     { id: 'kid',    name: 'Pip',        icon: '🧒', x: 18 * TILE, y: 30 * TILE, color: '#7ec86a', line: 0 },
   ];
 
@@ -221,6 +262,16 @@ export function buildWorld() {
   blob(57, 6, 7.5, 4.5, 1); blob(57, 4, 5, 2.2, 2);
   // Lighthouse headland on the east shore, level 2 under the tower.
   blob(63, 13, 6, 5, 1);    blob(63, 12, 3, 2.5, 2);
+  // Small buildable plateaus scattered through the lived-in island, like
+  // the reference sheets' raised garden terraces: one on the far (east)
+  // bank of Petal River so crossing the bridge climbs to high ground, one
+  // north-west of the farm, one south-west above the reed hollow. Flat
+  // tops at one level = a house/workshop footprint fits (ghostOk allows
+  // any uniform level); each gets a ramp below, so no unlock gates.
+  blob(31, 19.5, 3.6, 2.6, 1);   // far-bank highland east of the river
+  blob(10, 16.5, 3.4, 2.4, 1);   // north-west farm terrace
+  blob(13, 39, 3.6, 2.4, 1);     // south-west terrace over the hollow
+  blob(47, 20, 3.2, 2.2, 1);     // east meadow knoll by the depression
   // No smoothing: neighbouring tiles differ by exactly one level at a
   // cliff, or not at all. The contour is the shape; ramps (below) are the
   // only way up, and every mass keeps flat ground around its foot.
@@ -271,6 +322,7 @@ export function buildWorld() {
     [14, 5, 'S'], [32, 4, 'S'],                                  // down to the north shore strip
     [50, 6, 'E'], [52, 4, 'E'],                                  // waterfall cliff
     [63, 18, 'N'], [63, 15, 'N'],                                // lighthouse headland
+    [31, 23, 'N'], [10, 20, 'N'], [13, 36, 'S'], [47, 23, 'N'],  // small plateaus
   ];
   for (const [x, y, d] of rampList) {
     const [dx, dy, code] = RAMP_DIR[d];
@@ -287,6 +339,37 @@ export function buildWorld() {
             !['windmill', 'lighthouse', 'waterfall', 'hotspring'].includes(objects[i].kind))
           objects.splice(i, 1);
     }
+  }
+
+  // Final placement audit — no interpenetration anywhere on the island.
+  // The painted river band is wider than its water tiles, so a tree on
+  // the bank tile still spears its trunk/canopy into the water: big
+  // trees and bamboo keep a full clear tile from water and bridges.
+  // Nothing stands inside a prebuilt building's footprint either, and
+  // two solid objects never share one tile (stacked sprites read as
+  // clipping). Landmarks and small ground clutter are exempt.
+  const BIG = ['tree', 'pine', 'sakura', 'apple', 'peach', 'pear', 'bamboo'];
+  const FOOT = { farmhouse: [4, 3], station: [4, 3], house: [3, 3] };
+  const seenTile = new Set();
+  for (let i = objects.length - 1; i >= 0; i--) {
+    const o = objects[i];
+    if (['windmill', 'lighthouse', 'waterfall', 'hotspring', 'pier'].includes(o.kind)) continue;
+    let bad = false;
+    if (BIG.includes(o.kind)) {
+      for (let dy = -1; dy <= 1 && !bad; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const t = at(o.tx + dx, o.ty + dy);
+        if (t === T.WATER || t === T.BRIDGE) bad = true;
+      }
+    }
+    for (const b of buildings) {
+      const [bw, bh] = FOOT[b.type] || [3, 3];
+      if (o.tx >= b.tx - 0 && o.tx < b.tx + bw && o.ty >= b.ty - 1 && o.ty < b.ty + bh) bad = true;
+    }
+    const key = o.tx + ',' + o.ty;
+    if (!bad && BIG.concat(['rock', 'beehive', 'barrel', 'hay', 'lamp', 'scarecrow']).includes(o.kind)) {
+      if (seenTile.has(key)) bad = true; else seenTile.add(key);
+    }
+    if (bad) objects.splice(i, 1);
   }
 
   return { tiles, heights, ramps, objects, buildings, animals, npcs, landmarks };
