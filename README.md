@@ -1,8 +1,8 @@
 # Petal Isle Farm 🌸
 
 [![make.fun](https://make.fun/badge/best-open-world-game-20261224-0000.svg)](https://make.fun/c/best-open-world-game-20261224-0000)
-[![rank](https://make.fun/badge/best-open-world-game-20261224-0000/AndrowGT/petal-isle-farm/rank.svg)](https://make.fun/c/best-open-world-game-20261224-0000)
-[![reward](https://make.fun/badge/best-open-world-game-20261224-0000/AndrowGT/petal-isle-farm/reward.svg)](https://make.fun/c/best-open-world-game-20261224-0000)
+[![rank](https://make.fun/badge/best-open-world-game-20261224-0000/AndrowGT-1/petal-isle-farm/rank.svg)](https://make.fun/c/best-open-world-game-20261224-0000)
+[![reward](https://make.fun/badge/best-open-world-game-20261224-0000/AndrowGT-1/petal-isle-farm/reward.svg)](https://make.fun/c/best-open-world-game-20261224-0000)
 
 A tiny open-world island farm that runs offline in a desktop browser.
 You start humble — a farmhouse, a little field, two hens and a sheep —
